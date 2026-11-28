@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cstddef>
 #include <utility>
+
 #include "async_simple/experimental/coroutine.h"
 
 #endif  // ASYNC_SIMPLE_USE_MODULES
@@ -33,42 +34,41 @@ namespace detail {
 // CountEvent is a count-down event.
 // The last 'down' will resume the awaiting coroutine on this event.
 class CountEvent {
-public:
-    CountEvent(size_t count) : _count(count) {}
-    CountEvent(const CountEvent&) = delete;
-    CountEvent(CountEvent&& other)
-        : _count(other._count.exchange(0, std::memory_order_relaxed)),
-          _awaitingCoro(std::exchange(other._awaitingCoro, nullptr)) {}
+ public:
+  CountEvent(size_t count) : _count(count) {}
+  CountEvent(const CountEvent&) = delete;
+  CountEvent(CountEvent&& other)
+      : _count(other._count.exchange(0, std::memory_order_relaxed)), _awaitingCoro(std::exchange(other._awaitingCoro, nullptr)) {}
 
-    [[nodiscard]] CoroHandle<> down(size_t n = 1) {
-        std::size_t oldCount;
-        return down(oldCount, n);
+  [[nodiscard]] CoroHandle<> down(size_t n = 1) {
+    std::size_t oldCount;
+    return down(oldCount, n);
+  }
+  [[nodiscard]] CoroHandle<> down(size_t& oldCount, std::size_t n) {
+    // read acquire and write release, _awaitingCoro store can not be
+    // reordered after this barrier
+    oldCount = _count.fetch_sub(n, std::memory_order_acq_rel);
+    if (oldCount == 1) {
+      auto awaitingCoro = _awaitingCoro;
+      _awaitingCoro = nullptr;
+      return awaitingCoro;
+    } else {
+      return nullptr;
+      // return nullptr instead of noop_coroutine could save one time
+      // for accessing the memory.
+      // return std::noop_coroutine();
     }
-    [[nodiscard]] CoroHandle<> down(size_t& oldCount, std::size_t n) {
-        // read acquire and write release, _awaitingCoro store can not be
-        // reordered after this barrier
-        oldCount = _count.fetch_sub(n, std::memory_order_acq_rel);
-        if (oldCount == 1) {
-            auto awaitingCoro = _awaitingCoro;
-            _awaitingCoro = nullptr;
-            return awaitingCoro;
-        } else {
-            return nullptr;
-            // return nullptr instead of noop_coroutine could save one time
-            // for accessing the memory.
-            // return std::noop_coroutine();
-        }
-    }
-    [[nodiscard]] size_t downCount(size_t n = 1) {
-        // read acquire and write release
-        return _count.fetch_sub(n, std::memory_order_acq_rel);
-    }
+  }
+  [[nodiscard]] size_t downCount(size_t n = 1) {
+    // read acquire and write release
+    return _count.fetch_sub(n, std::memory_order_acq_rel);
+  }
 
-    void setAwaitingCoro(CoroHandle<> h) { _awaitingCoro = h; }
+  void setAwaitingCoro(CoroHandle<> h) { _awaitingCoro = h; }
 
-private:
-    std::atomic<size_t> _count;
-    CoroHandle<> _awaitingCoro;
+ private:
+  std::atomic<size_t> _count;
+  CoroHandle<> _awaitingCoro;
 };
 
 }  // namespace detail

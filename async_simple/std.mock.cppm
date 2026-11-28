@@ -190,29 +190,29 @@ using std::strxfrm;
 }  // namespace std
 // Workaround to ease the use.
 export {
-    using ::memchr;
-    using ::memcmp;
-    using ::memcpy;
-    using ::memmove;
-    using ::memset;
-    using ::size_t;
-    using ::strcat;
-    using ::strchr;
-    using ::strcmp;
-    using ::strcoll;
-    using ::strcpy;
-    using ::strcspn;
-    using ::strerror;
-    using ::strlen;
-    using ::strncat;
-    using ::strncmp;
-    using ::strncpy;
-    using ::strpbrk;
-    using ::strrchr;
-    using ::strspn;
-    using ::strstr;
-    using ::strtok;
-    using ::strxfrm;
+  using ::memchr;
+  using ::memcmp;
+  using ::memcpy;
+  using ::memmove;
+  using ::memset;
+  using ::size_t;
+  using ::strcat;
+  using ::strchr;
+  using ::strcmp;
+  using ::strcoll;
+  using ::strcpy;
+  using ::strcspn;
+  using ::strerror;
+  using ::strlen;
+  using ::strncat;
+  using ::strncmp;
+  using ::strncpy;
+  using ::strpbrk;
+  using ::strrchr;
+  using ::strspn;
+  using ::strstr;
+  using ::strtok;
+  using ::strxfrm;
 }
 
 export namespace std {
@@ -991,9 +991,9 @@ using std::to_integer;
 }  // namespace std
 // Ease the use
 export {
-    using ::max_align_t;
-    using ::ptrdiff_t;
-    using ::size_t;
+  using ::max_align_t;
+  using ::ptrdiff_t;
+  using ::size_t;
 }
 
 export namespace std {
@@ -1309,15 +1309,14 @@ using std::chrono::operator>;
 using std::chrono::operator<=;
 using std::chrono::operator>=;
 using std::chrono::operator<=>;
-using std::chrono::ceil;
-using std::chrono::duration_cast;
-using std::chrono::floor;
-using std::chrono::round;
 using std::chrono::abs;
+using std::chrono::ceil;
 using std::chrono::day;
 using std::chrono::days;
+using std::chrono::duration_cast;
 using std::chrono::file_clock;
 using std::chrono::file_time;
+using std::chrono::floor;
 using std::chrono::hh_mm_ss;
 using std::chrono::high_resolution_clock;
 using std::chrono::hours;
@@ -1340,6 +1339,7 @@ using std::chrono::month_weekday;
 using std::chrono::month_weekday_last;
 using std::chrono::months;
 using std::chrono::nanoseconds;
+using std::chrono::round;
 using std::chrono::seconds;
 using std::chrono::steady_clock;
 using std::chrono::sys_days;
@@ -1530,34 +1530,34 @@ using std::uintptr_t;
 }  // namespace std
 // FIXME: Ease the use.
 export {
-    using ::int16_t;
-    using ::int32_t;
-    using ::int64_t;
-    using ::int8_t;
-    using ::int_fast16_t;
-    using ::int_fast32_t;
-    using ::int_fast64_t;
-    using ::int_fast8_t;
-    using ::int_least16_t;
-    using ::int_least32_t;
-    using ::int_least64_t;
-    using ::int_least8_t;
-    using ::intmax_t;
-    using ::intptr_t;
-    using ::uint16_t;
-    using ::uint32_t;
-    using ::uint64_t;
-    using ::uint8_t;
-    using ::uint_fast16_t;
-    using ::uint_fast32_t;
-    using ::uint_fast64_t;
-    using ::uint_fast8_t;
-    using ::uint_least16_t;
-    using ::uint_least32_t;
-    using ::uint_least64_t;
-    using ::uint_least8_t;
-    using ::uintmax_t;
-    using ::uintptr_t;
+  using ::int16_t;
+  using ::int32_t;
+  using ::int64_t;
+  using ::int8_t;
+  using ::int_fast16_t;
+  using ::int_fast32_t;
+  using ::int_fast64_t;
+  using ::int_fast8_t;
+  using ::int_least16_t;
+  using ::int_least32_t;
+  using ::int_least64_t;
+  using ::int_least8_t;
+  using ::intmax_t;
+  using ::intptr_t;
+  using ::uint16_t;
+  using ::uint32_t;
+  using ::uint64_t;
+  using ::uint8_t;
+  using ::uint_fast16_t;
+  using ::uint_fast32_t;
+  using ::uint_fast64_t;
+  using ::uint_fast8_t;
+  using ::uint_least16_t;
+  using ::uint_least32_t;
+  using ::uint_least64_t;
+  using ::uint_least8_t;
+  using ::uintmax_t;
+  using ::uintptr_t;
 }
 
 export namespace std {
@@ -1588,10 +1588,10 @@ using std::nothrow_t;
 using std::set_new_handler;
 }  // namespace std
 export {
-    using ::operator new;
-    using ::operator delete;
-    using ::operator new[];
-    using ::operator delete[];
+  using ::operator new;
+  using ::operator delete;
+  using ::operator new[];
+  using ::operator delete[];
 }
 
 export namespace std {
@@ -1857,11 +1857,11 @@ using std::hash;
 }  // namespace std
 
 export namespace std {
-using std::popcount;
 using std::countr_zero;
+using std::popcount;
 using std::promise;
 using std::unordered_map;
-}
+}  // namespace std
 
 #if defined(__GLIBCXX__) || defined(__GLIBCPP__)
 export namespace __gnu_cxx {

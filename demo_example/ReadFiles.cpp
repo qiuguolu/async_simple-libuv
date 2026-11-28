@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+
 #include "async_simple/Future.h"
 #include "async_simple/Promise.h"
 #include "async_simple/coro/Lazy.h"
@@ -36,20 +37,18 @@ using FileName = std::string;
 
 // The *Impl is not the key point for this example, code readers
 // could ignore this.
-uint64_t CountCharInFileImpl(const FileName &File, char c) {
-    uint64_t Ret = 0;
-    std::ifstream infile(File);
-    std::string line;
-    while (std::getline(infile, line))
-        Ret += std::count(line.begin(), line.end(), c);
-    return Ret;
+uint64_t CountCharInFileImpl(const FileName& File, char c) {
+  uint64_t Ret = 0;
+  std::ifstream infile(File);
+  std::string line;
+  while (std::getline(infile, line)) Ret += std::count(line.begin(), line.end(), c);
+  return Ret;
 }
 
-uint64_t CountCharInFiles(const std::vector<FileName> &Files, char c) {
-    uint64_t ReadSize = 0;
-    for (const auto &File : Files)
-        ReadSize += CountCharInFileImpl(File, c);
-    return ReadSize;
+uint64_t CountCharInFiles(const std::vector<FileName>& Files, char c) {
+  uint64_t ReadSize = 0;
+  for (const auto& File : Files) ReadSize += CountCharInFileImpl(File, c);
+  return ReadSize;
 }
 
 /////////////////////////////////////////
@@ -57,63 +56,53 @@ uint64_t CountCharInFiles(const std::vector<FileName> &Files, char c) {
 /////////////////////////////////////////
 
 template <class T>
-concept Range = requires(T &t) {
-                    t.begin();
-                    t.end();
-                };
+concept Range = requires(T& t) {
+  t.begin();
+  t.end();
+};
 
 // It is not travial to implement an asynchronous do_for_each.
 template <typename InputIt, typename Callable>
 Future<void> do_for_each(InputIt Begin, InputIt End, Callable func) {
-    for (auto It = Begin; It != End; ++It) {
-        auto F = std::invoke(func, *It);
-        // If we met an error, return early.
-        if (F.result().hasError())
-            return F;
-        if (F.hasResult())
-            continue;
-        return std::move(F).thenTry(
-            [SubBegin = ++It, SubEnd = End, func](auto &&) {
-                return do_for_each(SubBegin, SubEnd, func);
-            });
-    }
-    return makeReadyFuture();
+  for (auto It = Begin; It != End; ++It) {
+    auto F = std::invoke(func, *It);
+    // If we met an error, return early.
+    if (F.result().hasError()) return F;
+    if (F.hasResult()) continue;
+    return std::move(F).thenTry([SubBegin = ++It, SubEnd = End, func](auto&&) { return do_for_each(SubBegin, SubEnd, func); });
+  }
+  return makeReadyFuture();
 }
 
 template <Range RangeTy, typename Callable>
-Future<void> do_for_each(const RangeTy &Rng, Callable func) {
-    return do_for_each(Rng.begin(), Rng.end(), func);
+Future<void> do_for_each(const RangeTy& Rng, Callable func) {
+  return do_for_each(Rng.begin(), Rng.end(), func);
 }
 
 // The *Impl is not the key point for this example, code readers
 // could ignore this.
-Future<uint64_t> CountCharInFileAsyncImpl(const FileName &File, char c) {
-    uint64_t Ret = 0;
-    std::ifstream infile(File);
-    std::string line;
-    while (std::getline(infile, line))
-        Ret += std::count(line.begin(), line.end(), c);
-    return makeReadyFuture(std::move(Ret));
+Future<uint64_t> CountCharInFileAsyncImpl(const FileName& File, char c) {
+  uint64_t Ret = 0;
+  std::ifstream infile(File);
+  std::string line;
+  while (std::getline(infile, line)) Ret += std::count(line.begin(), line.end(), c);
+  return makeReadyFuture(std::move(Ret));
 }
 
-Future<uint64_t> CountCharInFilesAsync(const std::vector<FileName> &Files,
-                                       char c) {
-    // std::shared_ptr is necessary here. Since ReadSize may be used after
-    // CountCharInFilesAsync function ends.
-    auto ReadSize = std::make_shared<uint64_t>(0);
-    // We need to introduce another API `do_for_each` here.
-    return do_for_each(std::move(Files),
-                       [ReadSize, c](auto &&File) {
-                           return CountCharInFileAsyncImpl(File, c).thenValue(
-                               [ReadSize](auto &&Size) {
-                                   *ReadSize += Size;
-                                   return makeReadyFuture();
-                               });
-                       })
-        .thenTry([ReadSize](auto &&) {
-            return makeReadyFuture<uint64_t>(*ReadSize);
-        });
-    ;
+Future<uint64_t> CountCharInFilesAsync(const std::vector<FileName>& Files, char c) {
+  // std::shared_ptr is necessary here. Since ReadSize may be used after
+  // CountCharInFilesAsync function ends.
+  auto ReadSize = std::make_shared<uint64_t>(0);
+  // We need to introduce another API `do_for_each` here.
+  return do_for_each(std::move(Files),
+                     [ReadSize, c](auto&& File) {
+                       return CountCharInFileAsyncImpl(File, c).thenValue([ReadSize](auto&& Size) {
+                         *ReadSize += Size;
+                         return makeReadyFuture();
+                       });
+                     })
+      .thenTry([ReadSize](auto&&) { return makeReadyFuture<uint64_t>(*ReadSize); });
+  ;
 }
 
 /////////////////////////////////////////
@@ -122,53 +111,48 @@ Future<uint64_t> CountCharInFilesAsync(const std::vector<FileName> &Files,
 
 // The *Impl is not the key point for this example, code readers
 // could ignore this.
-Lazy<uint64_t> CountCharFileCoroImpl(const FileName &File, char c) {
-    uint64_t Ret = 0;
-    std::ifstream infile(File);
-    std::string line;
-    while (std::getline(infile, line))
-        Ret += std::count(line.begin(), line.end(), c);
-    co_return Ret;
+Lazy<uint64_t> CountCharFileCoroImpl(const FileName& File, char c) {
+  uint64_t Ret = 0;
+  std::ifstream infile(File);
+  std::string line;
+  while (std::getline(infile, line)) Ret += std::count(line.begin(), line.end(), c);
+  co_return Ret;
 }
 
-Lazy<uint64_t> CountCharInFilesCoro(const std::vector<FileName> &Files,
-                                    char c) {
-    uint64_t ReadSize = 0;
-    for (const auto &File : Files)
-        ReadSize += co_await CountCharFileCoroImpl(File, c);
-    co_return ReadSize;
+Lazy<uint64_t> CountCharInFilesCoro(const std::vector<FileName>& Files, char c) {
+  uint64_t ReadSize = 0;
+  for (const auto& File : Files) ReadSize += co_await CountCharFileCoroImpl(File, c);
+  co_return ReadSize;
 }
 
 int main() {
-    std::vector<FileName> Files = {
-        "demo_example/Input/1.txt", "demo_example/Input/2.txt",
-        "demo_example/Input/3.txt", "demo_example/Input/4.txt",
-        "demo_example/Input/5.txt", "demo_example/Input/6.txt",
-        "demo_example/Input/7.txt", "demo_example/Input/8.txt",
-        "demo_example/Input/9.txt", "demo_example/Input/10.txt",
-    };
+  std::vector<FileName> Files = {
+      "demo_example/Input/1.txt", "demo_example/Input/2.txt",  "demo_example/Input/3.txt", "demo_example/Input/4.txt",
+      "demo_example/Input/5.txt", "demo_example/Input/6.txt",  "demo_example/Input/7.txt", "demo_example/Input/8.txt",
+      "demo_example/Input/9.txt", "demo_example/Input/10.txt",
+  };
 
-    std::cout << "Calculating char counts synchronously.\n";
-    auto ResSync = CountCharInFiles(Files, 'x');
-    std::cout << "Files contain " << ResSync << " 'x' chars.\n";
+  std::cout << "Calculating char counts synchronously.\n";
+  auto ResSync = CountCharInFiles(Files, 'x');
+  std::cout << "Files contain " << ResSync << " 'x' chars.\n";
 
-    executors::SimpleExecutor executor(4);
-    Promise<Unit> p;
-    auto future = p.getFuture();
+  executors::SimpleExecutor executor(4);
+  Promise<Unit> p;
+  auto future = p.getFuture();
 
-    std::cout << "Calculating char counts asynchronously by future.\n";
-    auto f = std::move(future).via(&executor).thenTry([&Files](auto &&) {
-        return CountCharInFilesAsync(Files, 'x').thenValue([](auto &&Value) {
-            std::cout << "Files contain " << Value << " 'x' chars.\n";
-        });
+  std::cout << "Calculating char counts asynchronously by future.\n";
+  auto f = std::move(future).via(&executor).thenTry([&Files](auto&&) {
+    return CountCharInFilesAsync(Files, 'x').thenValue([](auto&& Value) {
+      std::cout << "Files contain " << Value << " 'x' chars.\n";
     });
+  });
 
-    p.setValue(Unit());
-    f.wait();
+  p.setValue(Unit());
+  f.wait();
 
-    std::cout << "Calculating char counts asynchronously by coroutine.\n";
-    auto ResCoro = syncAwait(CountCharInFilesCoro(Files, 'x'), &executor);
-    std::cout << "Files contain " << ResCoro << " 'x' chars.\n";
+  std::cout << "Calculating char counts asynchronously by coroutine.\n";
+  auto ResCoro = syncAwait(CountCharInFilesCoro(Files, 'x'), &executor);
+  std::cout << "Files contain " << ResCoro << " 'x' chars.\n";
 
-    return 0;
+  return 0;
 }

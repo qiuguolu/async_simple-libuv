@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "ReadFile.bench.h"
+
 #include "async_simple/coro/Collect.h"
 #include "async_simple/coro/Lazy.h"
 #include "async_simple/coro/SyncAwait.h"
@@ -34,109 +35,102 @@ using namespace async_simple::uthread;
 static int task_num = 1000;
 
 #ifdef ASYNC_SIMPLE_BENCHMARK_UTHREAD
-void Uthread_read_diff_size_bench(benchmark::State &state) {
-    using namespace async_simple::uthread;
-    int id = state.range(0);
-    std::string s = std::string("test.") + std::to_string(id) + ".txt";
-    gen_file(s, id);
-    SimpleExecutor e(std::thread::hardware_concurrency());
-    for (auto _ : state) {
-        state.PauseTiming();
-        std::vector<std::function<void()>> task_list;
-        task_list.reserve(task_num);
-        for (int i = 0; i < task_num; ++i) {
-            task_list.emplace_back(
-                [s, &e]() { Uthread_read_file(s.c_str(), &e); });
-        }
-        state.ResumeTiming();
-        std::atomic<bool> running = true;
-        async<Launch::Schedule>(
-            [&running, &e, task_list]() {
-                collectAll<Launch::Schedule>(task_list.begin(), task_list.end(),
-                                             &e);
-                running = false;
-            },
-            &e);
-
-        while (running) {
-        }
+void Uthread_read_diff_size_bench(benchmark::State& state) {
+  using namespace async_simple::uthread;
+  int id = state.range(0);
+  std::string s = std::string("test.") + std::to_string(id) + ".txt";
+  gen_file(s, id);
+  SimpleExecutor e(std::thread::hardware_concurrency());
+  for (auto _ : state) {
+    state.PauseTiming();
+    std::vector<std::function<void()>> task_list;
+    task_list.reserve(task_num);
+    for (int i = 0; i < task_num; ++i) {
+      task_list.emplace_back([s, &e]() { Uthread_read_file(s.c_str(), &e); });
     }
+    state.ResumeTiming();
+    std::atomic<bool> running = true;
+    async<Launch::Schedule>(
+        [&running, &e, task_list]() {
+          collectAll<Launch::Schedule>(task_list.begin(), task_list.end(), &e);
+          running = false;
+        },
+        &e);
+
+    while (running) {
+    }
+  }
 }
 
-void Uthread_same_read_bench(benchmark::State &state) {
-    using namespace async_simple::uthread;
-    int num = state.range(0);
-    int id = 4;
-    std::string s = std::string("test.") + std::to_string(id) + ".txt";
-    gen_file(s, id);
-    auto core_num = std::thread::hardware_concurrency();
-    SimpleExecutor e(core_num);
-    for (auto _ : state) {
-        state.PauseTiming();
-        std::vector<std::function<void()>> task_list;
-        task_list.reserve(core_num);
-        for (size_t i = 0; i < core_num; ++i) {
-            task_list.emplace_back([num, &s, e = &e]() mutable {
-                Uthread_read_file_for(num, s, e);
-            });
-        }
-        state.ResumeTiming();
-        std::atomic<bool> running = true;
-        async<Launch::Schedule>(
-            [&running, &e, task_list]() {
-                collectAll<Launch::Schedule>(task_list.begin(), task_list.end(),
-                                             &e);
-                running = false;
-            },
-            &e);
-
-        while (running) {
-        }
+void Uthread_same_read_bench(benchmark::State& state) {
+  using namespace async_simple::uthread;
+  int num = state.range(0);
+  int id = 4;
+  std::string s = std::string("test.") + std::to_string(id) + ".txt";
+  gen_file(s, id);
+  auto core_num = std::thread::hardware_concurrency();
+  SimpleExecutor e(core_num);
+  for (auto _ : state) {
+    state.PauseTiming();
+    std::vector<std::function<void()>> task_list;
+    task_list.reserve(core_num);
+    for (size_t i = 0; i < core_num; ++i) {
+      task_list.emplace_back([num, &s, e = &e]() mutable { Uthread_read_file_for(num, s, e); });
     }
+    state.ResumeTiming();
+    std::atomic<bool> running = true;
+    async<Launch::Schedule>(
+        [&running, &e, task_list]() {
+          collectAll<Launch::Schedule>(task_list.begin(), task_list.end(), &e);
+          running = false;
+        },
+        &e);
+
+    while (running) {
+    }
+  }
 }
 #endif
 
-void Lazy_read_diff_size_bench(benchmark::State &state) {
-    using namespace async_simple::coro;
-    int id = state.range(0);
-    std::string s = std::string("test.") + std::to_string(id) + ".txt";
-    gen_file(s, id);
-    SimpleExecutor e(std::thread::hardware_concurrency());
-    for (auto _ : state) {
-        auto f = [&s, &e]() -> Lazy<void> {
-            std::vector<Lazy<size_t>> lazy_list;
-            lazy_list.reserve(task_num);
-            for (int i = 0; i < task_num; ++i) {
-                lazy_list.push_back(
-                    async_read_file(s.c_str(), e.getIOExecutor()));
-            }
-            co_await collectAllPara(std::move(lazy_list));
-            co_return;
-        };
-        syncAwait(f().via(&e));
-    }
-    unlink(s.c_str());
+void Lazy_read_diff_size_bench(benchmark::State& state) {
+  using namespace async_simple::coro;
+  int id = state.range(0);
+  std::string s = std::string("test.") + std::to_string(id) + ".txt";
+  gen_file(s, id);
+  SimpleExecutor e(std::thread::hardware_concurrency());
+  for (auto _ : state) {
+    auto f = [&s, &e]() -> Lazy<void> {
+      std::vector<Lazy<size_t>> lazy_list;
+      lazy_list.reserve(task_num);
+      for (int i = 0; i < task_num; ++i) {
+        lazy_list.push_back(async_read_file(s.c_str(), e.getIOExecutor()));
+      }
+      co_await collectAllPara(std::move(lazy_list));
+      co_return;
+    };
+    syncAwait(f().via(&e));
+  }
+  unlink(s.c_str());
 }
-void Lazy_same_read_bench(benchmark::State &state) {
-    using namespace async_simple::coro;
-    int num = state.range(0);
-    int id = 4;
-    std::string s = std::string("test.") + std::to_string(id) + ".txt";
-    gen_file(s, id);
-    auto core_num = std::thread::hardware_concurrency();
-    SimpleExecutor e(core_num);
-    for (auto _ : state) {
-        auto f = [&s, &e, num, core_num]() -> Lazy<void> {
-            std::vector<Lazy<void>> lazy_list;
-            lazy_list.reserve(core_num);
-            for (size_t i = 0; i < core_num; ++i) {
-                lazy_list.push_back(
-                    async_read_file_for(num, s, e.getIOExecutor()));
-            }
-            co_await collectAllPara(std::move(lazy_list));
-            co_return;
-        };
-        syncAwait(f().via(&e));
-    }
-    unlink(s.c_str());
+void Lazy_same_read_bench(benchmark::State& state) {
+  using namespace async_simple::coro;
+  int num = state.range(0);
+  int id = 4;
+  std::string s = std::string("test.") + std::to_string(id) + ".txt";
+  gen_file(s, id);
+  auto core_num = std::thread::hardware_concurrency();
+  SimpleExecutor e(core_num);
+  for (auto _ : state) {
+    auto f = [&s, &e, num, core_num]() -> Lazy<void> {
+      std::vector<Lazy<void>> lazy_list;
+      lazy_list.reserve(core_num);
+      for (size_t i = 0; i < core_num; ++i) {
+        lazy_list.push_back(async_read_file_for(num, s, e.getIOExecutor()));
+      }
+      co_await collectAllPara(std::move(lazy_list));
+      co_return;
+    };
+    syncAwait(f().via(&e));
+  }
+  unlink(s.c_str());
 }

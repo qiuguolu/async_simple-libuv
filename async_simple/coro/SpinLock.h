@@ -21,6 +21,7 @@
 #include <cassert>
 #include <mutex>
 #include <thread>
+
 #include "async_simple/coro/Lazy.h"
 
 #endif  // ASYNC_SIMPLE_USE_MODULES
@@ -29,63 +30,60 @@ namespace async_simple {
 namespace coro {
 
 class SpinLock {
-public:
-    explicit SpinLock(std::int32_t count = 1024) noexcept
-        : _spinCount(count), _locked(false) {}
+ public:
+  explicit SpinLock(std::int32_t count = 1024) noexcept : _spinCount(count), _locked(false) {}
 
-    bool tryLock() noexcept {
-        return !_locked.exchange(true, std::memory_order_acquire);
-    }
+  bool tryLock() noexcept { return !_locked.exchange(true, std::memory_order_acquire); }
 
-    Lazy<> coLock() {
-        auto counter = _spinCount;
-        while (!tryLock()) {
-            while (_locked.load(std::memory_order_relaxed)) {
-                if (counter-- <= 0) {
-                    co_await Yield{};
-                    counter = _spinCount;
-                }
-            }
+  Lazy<> coLock() {
+    auto counter = _spinCount;
+    while (!tryLock()) {
+      while (_locked.load(std::memory_order_relaxed)) {
+        if (counter-- <= 0) {
+          co_await Yield{};
+          counter = _spinCount;
         }
-        co_return;
+      }
     }
+    co_return;
+  }
 
-    void lock() noexcept {
-        auto counter = _spinCount;
-        while (!tryLock()) {
-            while (_locked.load(std::memory_order_relaxed)) {
-                if (counter-- <= 0) {
-                    std::this_thread::yield();
-                    counter = _spinCount;
-                }
-            }
+  void lock() noexcept {
+    auto counter = _spinCount;
+    while (!tryLock()) {
+      while (_locked.load(std::memory_order_relaxed)) {
+        if (counter-- <= 0) {
+          std::this_thread::yield();
+          counter = _spinCount;
         }
+      }
     }
+  }
 
-    void unlock() noexcept {
-        assert(_locked.load(std::memory_order_acquire) == true);
-        _locked.store(false, std::memory_order_release);
-    }
+  void unlock() noexcept {
+    assert(_locked.load(std::memory_order_acquire) == true);
+    _locked.store(false, std::memory_order_release);
+  }
 
-    [[nodiscard]] Lazy<std::unique_lock<SpinLock>> coScopedLock() {
-        co_await coLock();
-        co_return std::unique_lock<SpinLock>{*this, std::adopt_lock};
-    }
+  [[nodiscard]] Lazy<std::unique_lock<SpinLock>> coScopedLock() {
+    co_await coLock();
+    co_return std::unique_lock<SpinLock>{*this, std::adopt_lock};
+  }
 
-private:
-    std::int32_t _spinCount;
-    std::atomic<bool> _locked;
+ private:
+  std::int32_t _spinCount;
+  std::atomic<bool> _locked;
 };
 
 class ScopedSpinLock {
-public:
-    explicit ScopedSpinLock(SpinLock &lock) : _lock(lock) { _lock.lock(); }
-    ~ScopedSpinLock() { _lock.unlock(); }
+ public:
+  explicit ScopedSpinLock(SpinLock& lock) : _lock(lock) { _lock.lock(); }
+  ~ScopedSpinLock() { _lock.unlock(); }
 
-private:
-    ScopedSpinLock(const ScopedSpinLock &) = delete;
-    ScopedSpinLock &operator=(const ScopedSpinLock &) = delete;
-    SpinLock &_lock;
+ private:
+  ScopedSpinLock(const ScopedSpinLock&) = delete;
+  ScopedSpinLock& operator=(const ScopedSpinLock&) = delete;
+  SpinLock& _lock;
 };
 
 }  // namespace coro

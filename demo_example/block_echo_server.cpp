@@ -15,56 +15,56 @@
  */
 #include <cstdlib>
 #include <iostream>
+
 #include "asio_util.hpp"
 
 using asio::ip::tcp;
 
 void session(tcp::socket sock) {
-    int msg_index = 0;
-    for (;;) {
-        const size_t max_length = 1024;
-        char data[max_length];
-        auto [error, length] = read_some(sock, asio::buffer(data, max_length));
-        msg_index++;
-        if (error == asio::error::eof) {
-            std::cout << "Remote client closed at message index: "
-                      << msg_index - 1 << ".\n";
-            break;
-        } else if (error) {
-            std::cout << error.message() << '\n';
-            throw asio::system_error(error);
-        }
-
-        write(sock, asio::buffer(data, length));
+  int msg_index = 0;
+  for (;;) {
+    const size_t max_length = 1024;
+    char data[max_length];
+    auto [error, length] = read_some(sock, asio::buffer(data, max_length));
+    msg_index++;
+    if (error == asio::error::eof) {
+      std::cout << "Remote client closed at message index: " << msg_index - 1 << ".\n";
+      break;
+    } else if (error) {
+      std::cout << error.message() << '\n';
+      throw asio::system_error(error);
     }
-    std::cout << "Finished echo message, total: " << msg_index - 1 << ".\n";
+
+    write(sock, asio::buffer(data, length));
+  }
+  std::cout << "Finished echo message, total: " << msg_index - 1 << ".\n";
 }
 
 void start_server(asio::io_context& io_context, unsigned short port) {
-    tcp::acceptor a(io_context, tcp::endpoint(tcp::v4(), port));
-    std::cout << "Listen port " << port << " successfully.\n";
-    for (;;) {
-        auto [error, socket] = accept(a);
-        if (error) {
-            std::cout << "Accept failed, error: " << error.message() << '\n';
-            continue;
-        }
-        std::cout << "New client coming.\n";
-        session(std::move(socket));
-
-        std::error_code ec;
-        socket.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
-        socket.close(ec);
+  tcp::acceptor a(io_context, tcp::endpoint(tcp::v4(), port));
+  std::cout << "Listen port " << port << " successfully.\n";
+  for (;;) {
+    auto [error, socket] = accept(a);
+    if (error) {
+      std::cout << "Accept failed, error: " << error.message() << '\n';
+      continue;
     }
+    std::cout << "New client coming.\n";
+    session(std::move(socket));
+
+    std::error_code ec;
+    socket.shutdown(asio::ip::tcp::socket::shutdown_both, ec);
+    socket.close(ec);
+  }
 }
 
 int main(int argc, char* argv[]) {
-    try {
-        asio::io_context io_context;
-        start_server(io_context, 9980);
-    } catch (std::exception& e) {
-        std::cerr << "Exception: " << e.what() << "\n";
-    }
+  try {
+    asio::io_context io_context;
+    start_server(io_context, 9980);
+  } catch (std::exception& e) {
+    std::cerr << "Exception: " << e.what() << "\n";
+  }
 
-    return 0;
+  return 0;
 }

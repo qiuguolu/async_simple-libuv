@@ -14,5 +14,5 @@
  * limitations under the License.
  */
 #include "benchmark/benchmark.h"
-void Lazy_call_depth_bench(benchmark::State &state);
-void Uthread_call_depth_bench(benchmark::State &state);
+void Lazy_call_depth_bench(benchmark::State& state);
+void Uthread_call_depth_bench(benchmark::State& state);

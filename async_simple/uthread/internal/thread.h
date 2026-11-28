@@ -40,7 +40,7 @@ inline constexpr size_t default_base_stack_size = 512 * 1024;
 size_t get_base_stack_size();
 
 struct stack_deleter {
-    void operator()(char* ptr) const noexcept;
+  void operator()(char* ptr) const noexcept;
 };
 using stack_holder = std::unique_ptr<char[], stack_deleter>;
 using stack_deleter_fn = void (*)(char*) noexcept;
@@ -48,9 +48,7 @@ using stack_allocator_fn = stack_holder (*)(unsigned);
 
 inline void default_stack_deleter(char* ptr) noexcept { delete[] ptr; }
 
-inline stack_holder default_get_stack_holder(unsigned stack_size) {
-    return stack_holder(new char[stack_size]);
-}
+inline stack_holder default_get_stack_holder(unsigned stack_size) { return stack_holder(new char[stack_size]); }
 
 AS_EXPORT stack_deleter_fn& get_stack_deleter() noexcept;
 
@@ -60,37 +58,33 @@ AS_EXPORT void set_stack_deleter(stack_deleter_fn fn) noexcept;
 
 AS_EXPORT void set_stack_allocator(stack_allocator_fn fn) noexcept;
 
-inline void stack_deleter::operator()(char* ptr) const noexcept {
-    get_stack_deleter()(ptr);
-}
+inline void stack_deleter::operator()(char* ptr) const noexcept { get_stack_deleter()(ptr); }
 
-inline stack_holder get_stack_holder(unsigned stack_size) {
-    return get_stack_allocator()(stack_size);
-}
+inline stack_holder get_stack_holder(unsigned stack_size) { return get_stack_allocator()(stack_size); }
 
 class AS_EXPORT thread_context {
-    const size_t stack_size_;
-    stack_holder stack_{make_stack()};
-    std::function<void()> func_;
-    jmp_buf_link context_;
+  const size_t stack_size_;
+  stack_holder stack_{make_stack()};
+  std::function<void()> func_;
+  jmp_buf_link context_;
 
-public:
-    bool joined_ = false;
-    Promise<bool> done_;
+ public:
+  bool joined_ = false;
+  Promise<bool> done_;
 
-private:
-    static void s_main(transfer_t t);
-    void setup();
-    void main();
-    stack_holder make_stack();
+ private:
+  static void s_main(transfer_t t);
+  void setup();
+  void main();
+  stack_holder make_stack();
 
-public:
-    explicit thread_context(std::function<void()> func, size_t stack_size = 0);
-    ~thread_context();
-    void switch_in();
-    void switch_out();
-    friend void thread_impl::switch_in(thread_context*);
-    friend void thread_impl::switch_out(thread_context*);
+ public:
+  explicit thread_context(std::function<void()> func, size_t stack_size = 0);
+  ~thread_context();
+  void switch_in();
+  void switch_out();
+  friend void thread_impl::switch_in(thread_context*);
+  friend void thread_impl::switch_out(thread_context*);
 };
 
 }  // namespace internal

@@ -34,31 +34,29 @@ namespace internal {
 
 typedef void* fcontext_t;
 struct transfer_t {
-    fcontext_t fctx;
-    void* data;
+  fcontext_t fctx;
+  void* data;
 };
-extern "C" AS_EXPORT transfer_t _fl_jump_fcontext(fcontext_t const to,
-                                                  void* vp);
-extern "C" AS_EXPORT fcontext_t _fl_make_fcontext(void* sp, std::size_t size,
-                                                  void (*fn)(transfer_t));
+extern "C" AS_EXPORT transfer_t _fl_jump_fcontext(fcontext_t const to, void* vp);
+extern "C" AS_EXPORT fcontext_t _fl_make_fcontext(void* sp, std::size_t size, void (*fn)(transfer_t));
 
 class thread_context;
 
 struct jmp_buf_link {
-    fcontext_t fcontext;
-    jmp_buf_link* link = nullptr;
-    thread_context* thread = nullptr;
+  fcontext_t fcontext;
+  jmp_buf_link* link = nullptr;
+  thread_context* thread = nullptr;
 
 #ifdef AS_INTERNAL_USE_ASAN
-    const void* asan_stack_bottom = nullptr;
-    std::size_t asan_stack_size = 0;
+  const void* asan_stack_bottom = nullptr;
+  std::size_t asan_stack_size = 0;
 #endif
 
-public:
-    void switch_in();
-    void switch_out();
-    void initial_switch_in_completed();
-    void final_switch_out();
+ public:
+  void switch_in();
+  void switch_out();
+  void initial_switch_in_completed();
+  void final_switch_out();
 };
 
 namespace thread_impl {

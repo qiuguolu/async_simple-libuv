@@ -22,47 +22,45 @@
 using asio::ip::tcp;
 
 class multilple_core_http_server {
-public:
-    multilple_core_http_server(io_context_pool& pool, unsigned short port)
-        : pool_(pool), port_(port), executor_(pool.get_io_context()) {}
+ public:
+  multilple_core_http_server(io_context_pool& pool, unsigned short port)
+      : pool_(pool), port_(port), executor_(pool.get_io_context()) {}
 
-    async_simple::coro::Lazy<void> start() {
-        tcp::acceptor a(pool_.get_io_context(),
-                        tcp::endpoint(tcp::v4(), port_));
-        for (;;) {
-            tcp::socket socket(pool_.get_io_context());
-            auto error = co_await async_accept(a, socket);
-            if (error) {
-                std::cout << "Accept failed, error: " << error.message()
-                          << '\n';
-                continue;
-            }
-            std::cout << "New client comming.\n";
-            start_one(std::move(socket)).via(&executor_).detach();
-        }
+  async_simple::coro::Lazy<void> start() {
+    tcp::acceptor a(pool_.get_io_context(), tcp::endpoint(tcp::v4(), port_));
+    for (;;) {
+      tcp::socket socket(pool_.get_io_context());
+      auto error = co_await async_accept(a, socket);
+      if (error) {
+        std::cout << "Accept failed, error: " << error.message() << '\n';
+        continue;
+      }
+      std::cout << "New client comming.\n";
+      start_one(std::move(socket)).via(&executor_).detach();
     }
+  }
 
-    async_simple::coro::Lazy<void> start_one(asio::ip::tcp::socket socket) {
-        connection conn(std::move(socket), "./");
-        co_await conn.start();
-    }
+  async_simple::coro::Lazy<void> start_one(asio::ip::tcp::socket socket) {
+    connection conn(std::move(socket), "./");
+    co_await conn.start();
+  }
 
-private:
-    io_context_pool& pool_;
-    unsigned short port_;
-    AsioExecutor executor_;
+ private:
+  io_context_pool& pool_;
+  unsigned short port_;
+  AsioExecutor executor_;
 };
 
 int main(int argc, char* argv[]) {
-    try {
-        io_context_pool pool(10);
-        std::thread thd([&pool] { pool.run(); });
-        multilple_core_http_server server(pool, 9980);
-        async_simple::coro::syncAwait(server.start());
-        thd.join();
-    } catch (std::exception& e) {
-        std::cerr << "Exception: " << e.what() << "\n";
-    }
+  try {
+    io_context_pool pool(10);
+    std::thread thd([&pool] { pool.run(); });
+    multilple_core_http_server server(pool, 9980);
+    async_simple::coro::syncAwait(server.start());
+    thd.join();
+  } catch (std::exception& e) {
+    std::cerr << "Exception: " << e.what() << "\n";
+  }
 
-    return 0;
+  return 0;
 }

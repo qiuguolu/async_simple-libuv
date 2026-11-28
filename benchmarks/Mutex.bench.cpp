@@ -15,33 +15,31 @@
  */
 #include "Mutex.bench.h"
 
+#include <vector>
+
 #include "async_simple/coro/Collect.h"
 #include "async_simple/coro/Lazy.h"
 #include "async_simple/coro/Mutex.h"
 #include "async_simple/coro/SyncAwait.h"
 #include "async_simple/executors/SimpleExecutor.h"
 
-#include <vector>
-
 void Mutex_chain(benchmark::State& state) {
-    async_simple::executors::SimpleExecutor executor(50);
-    async_simple::coro::Mutex m;
-    int value = 0;
-    int loop_num{200};
-    std::vector<async_simple::coro::RescheduleLazy<void>> input;
-    input.reserve(loop_num);
-    auto test = [&]() -> async_simple::coro::Lazy<void> {
-        auto writer = [&]() -> async_simple::coro::Lazy<void> {
-            co_await m.coLock();
-            value++;
-            m.unlock();
-        };
-        for (int i = 0; i < loop_num; i++)
-            input.emplace_back(writer().via(&executor));
-        auto combined_lazy = collectAll(std::move(input));
-        auto out = co_await std::move(combined_lazy);
-        input.clear();
+  async_simple::executors::SimpleExecutor executor(50);
+  async_simple::coro::Mutex m;
+  int value = 0;
+  int loop_num{200};
+  std::vector<async_simple::coro::RescheduleLazy<void>> input;
+  input.reserve(loop_num);
+  auto test = [&]() -> async_simple::coro::Lazy<void> {
+    auto writer = [&]() -> async_simple::coro::Lazy<void> {
+      co_await m.coLock();
+      value++;
+      m.unlock();
     };
-    for ([[maybe_unused]] const auto& _ : state)
-        async_simple::coro::syncAwait(test());
+    for (int i = 0; i < loop_num; i++) input.emplace_back(writer().via(&executor));
+    auto combined_lazy = collectAll(std::move(input));
+    auto out = co_await std::move(combined_lazy);
+    input.clear();
+  };
+  for ([[maybe_unused]] const auto& _ : state) async_simple::coro::syncAwait(test());
 }

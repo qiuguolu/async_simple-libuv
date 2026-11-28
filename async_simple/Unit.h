@@ -23,8 +23,8 @@ namespace async_simple {
 //
 // User shouldn't use this directly.
 struct Unit {
-    constexpr bool operator==(const Unit&) const { return true; }
-    constexpr bool operator!=(const Unit&) const { return false; }
+  constexpr bool operator==(const Unit&) const { return true; }
+  constexpr bool operator!=(const Unit&) const { return false; }
 };
 
 }  // namespace async_simple

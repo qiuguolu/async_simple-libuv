@@ -35,57 +35,55 @@ namespace async_simple {
 // Users should never use LocalState directly.
 template <typename T>
 class LocalState {
-private:
-    using Continuation = std::function<void(Try<T>&& value)>;
+ private:
+  using Continuation = std::function<void(Try<T>&& value)>;
 
-public:
-    LocalState() : _executor(nullptr) {}
-    LocalState(T&& v) : _try_value(std::forward<T>(v)), _executor(nullptr) {}
-    LocalState(Try<T>&& t) : _try_value(std::move(t)), _executor(nullptr) {}
+ public:
+  LocalState() : _executor(nullptr) {}
+  LocalState(T&& v) : _try_value(std::forward<T>(v)), _executor(nullptr) {}
+  LocalState(Try<T>&& t) : _try_value(std::move(t)), _executor(nullptr) {}
 
-    ~LocalState() {}
+  ~LocalState() {}
 
-    LocalState(const LocalState&) = delete;
-    LocalState& operator=(const LocalState&) = delete;
+  LocalState(const LocalState&) = delete;
+  LocalState& operator=(const LocalState&) = delete;
 
-    LocalState(LocalState&& other)
-        : _try_value(std::move(other._try_value)),
-          _executor(std::exchange(other._executor, nullptr)) {}
-    LocalState& operator=(LocalState&& other) {
-        if (this != &other) {
-            std::swap(_try_value, other._try_value);
-            std::swap(_executor, other._executor);
-        }
-        return *this;
+  LocalState(LocalState&& other) : _try_value(std::move(other._try_value)), _executor(std::exchange(other._executor, nullptr)) {}
+  LocalState& operator=(LocalState&& other) {
+    if (this != &other) {
+      std::swap(_try_value, other._try_value);
+      std::swap(_executor, other._executor);
     }
+    return *this;
+  }
 
-public:
-    bool hasResult() const noexcept { return _try_value.available(); }
+ public:
+  bool hasResult() const noexcept { return _try_value.available(); }
 
-public:
-    Try<T>& getTry() noexcept { return _try_value; }
-    const Try<T>& getTry() const noexcept { return _try_value; }
+ public:
+  Try<T>& getTry() noexcept { return _try_value; }
+  const Try<T>& getTry() const noexcept { return _try_value; }
 
-    void setExecutor(Executor* ex) { _executor = ex; }
+  void setExecutor(Executor* ex) { _executor = ex; }
 
-    Executor* getExecutor() { return _executor; }
+  Executor* getExecutor() { return _executor; }
 
-    bool currentThreadInExecutor() const {
-        if (!_executor) {
-            return false;
-        }
-        return _executor->currentThreadInExecutor();
+  bool currentThreadInExecutor() const {
+    if (!_executor) {
+      return false;
     }
+    return _executor->currentThreadInExecutor();
+  }
 
-    template <typename F>
-    void setContinuation(F&& f) {
-        assert(_try_value.available());
-        std::forward<F>(f)(std::move(_try_value));
-    }
+  template <typename F>
+  void setContinuation(F&& f) {
+    assert(_try_value.available());
+    std::forward<F>(f)(std::move(_try_value));
+  }
 
-private:
-    Try<T> _try_value;
-    Executor* _executor;
+ private:
+  Try<T> _try_value;
+  Executor* _executor;
 };
 }  // namespace async_simple
 

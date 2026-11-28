@@ -21,43 +21,41 @@
 using asio::ip::tcp;
 
 class block_http_server {
-public:
-    block_http_server(asio::io_context& io_context, unsigned short port)
-        : io_context_(io_context), port_(port) {}
+ public:
+  block_http_server(asio::io_context& io_context, unsigned short port) : io_context_(io_context), port_(port) {}
 
-    void start() {
-        tcp::acceptor a(io_context_, tcp::endpoint(tcp::v4(), port_));
-        for (;;) {
-            auto [error, socket] = accept(a);
-            if (error) {
-                std::cout << "Accept failed, error: " << error.message()
-                          << '\n';
-                continue;
-            }
-            std::cout << "New client comming.\n";
-            block_connection conn(std::move(socket), "./");
-            conn.start();
-        }
+  void start() {
+    tcp::acceptor a(io_context_, tcp::endpoint(tcp::v4(), port_));
+    for (;;) {
+      auto [error, socket] = accept(a);
+      if (error) {
+        std::cout << "Accept failed, error: " << error.message() << '\n';
+        continue;
+      }
+      std::cout << "New client comming.\n";
+      block_connection conn(std::move(socket), "./");
+      conn.start();
     }
+  }
 
-private:
-    asio::io_context& io_context_;
-    unsigned short port_;
+ private:
+  asio::io_context& io_context_;
+  unsigned short port_;
 };
 
 int main(int argc, char* argv[]) {
-    try {
-        asio::io_context io_context;
-        std::thread thd([&io_context] {
-            auto work = asio::make_work_guard(io_context);
-            io_context.run();
-        });
-        block_http_server server(io_context, 9980);
-        server.start();
-        thd.join();
-    } catch (std::exception& e) {
-        std::cerr << "Exception: " << e.what() << "\n";
-    }
+  try {
+    asio::io_context io_context;
+    std::thread thd([&io_context] {
+      auto work = asio::make_work_guard(io_context);
+      io_context.run();
+    });
+    block_http_server server(io_context, 9980);
+    server.start();
+    thd.join();
+  } catch (std::exception& e) {
+    std::cerr << "Exception: " << e.what() << "\n";
+  }
 
-    return 0;
+  return 0;
 }

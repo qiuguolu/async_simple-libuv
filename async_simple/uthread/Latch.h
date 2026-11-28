@@ -18,6 +18,7 @@
 
 #ifndef ASYNC_SIMPLE_USE_MODULES
 #include <type_traits>
+
 #include "async_simple/Future.h"
 #include "async_simple/Promise.h"
 #include "async_simple/uthread/Await.h"
@@ -44,37 +45,35 @@ namespace uthread {
 //      latch.downCount();
 // ```
 class Latch {
-public:
-    explicit Latch(std::size_t count) : _count(count), _skip(!count) {}
-    Latch(const Latch&) = delete;
-    Latch(Latch&&) = delete;
+ public:
+  explicit Latch(std::size_t count) : _count(count), _skip(!count) {}
+  Latch(const Latch&) = delete;
+  Latch(Latch&&) = delete;
 
-    ~Latch() {}
+  ~Latch() {}
 
-public:
-    void downCount(std::size_t n = 1) {
-        if (_skip) {
-            return;
-        }
-        auto lastCount = _count.fetch_sub(n, std::memory_order_acq_rel);
-        if (lastCount == 1u) {
-            _promise.setValue(true);
-        }
+ public:
+  void downCount(std::size_t n = 1) {
+    if (_skip) {
+      return;
     }
-    void await(Executor* ex) {
-        if (_skip) {
-            return;
-        }
-        uthread::await(_promise.getFuture().via(ex));
+    auto lastCount = _count.fetch_sub(n, std::memory_order_acq_rel);
+    if (lastCount == 1u) {
+      _promise.setValue(true);
     }
-    std::size_t currentCount() const {
-        return _count.load(std::memory_order_acquire);
+  }
+  void await(Executor* ex) {
+    if (_skip) {
+      return;
     }
+    uthread::await(_promise.getFuture().via(ex));
+  }
+  std::size_t currentCount() const { return _count.load(std::memory_order_acquire); }
 
-private:
-    Promise<bool> _promise;
-    std::atomic<std::size_t> _count;
-    bool _skip;
+ private:
+  Promise<bool> _promise;
+  std::atomic<std::size_t> _count;
+  bool _skip;
 };
 
 }  // namespace uthread

@@ -22,6 +22,7 @@
 #include <functional>
 #include <utility>
 #include <variant>
+
 #include "async_simple/Common.h"
 #include "async_simple/Unit.h"
 
@@ -46,150 +47,144 @@ class Try<void>;
 // 4. moved from another Try<T> instance.
 template <typename T>
 class Try {
-public:
-    Try() = default;
-    ~Try() = default;
+ public:
+  Try() = default;
+  ~Try() = default;
 
-    Try(Try<T>&& other) = default;
-    template <typename T2 = T>
-    Try(std::enable_if_t<std::is_same<Unit, T2>::value, const Try<void>&>
-            other) {
-        if (other.hasError()) {
-            _value.template emplace<std::exception_ptr>(other._error);
-        } else {
-            _value.template emplace<T>();
-        }
+  Try(Try<T>&& other) = default;
+  template <typename T2 = T>
+  Try(std::enable_if_t<std::is_same<Unit, T2>::value, const Try<void>&> other) {
+    if (other.hasError()) {
+      _value.template emplace<std::exception_ptr>(other._error);
+    } else {
+      _value.template emplace<T>();
     }
-    Try& operator=(Try<T>&& other) = default;
-    Try& operator=(std::exception_ptr error) {
-        if (std::holds_alternative<std::exception_ptr>(_value) &&
-            std::get<std::exception_ptr>(_value) == error) {
-            return *this;
-        }
-
-        _value.template emplace<std::exception_ptr>(error);
-        return *this;
+  }
+  Try& operator=(Try<T>&& other) = default;
+  Try& operator=(std::exception_ptr error) {
+    if (std::holds_alternative<std::exception_ptr>(_value) && std::get<std::exception_ptr>(_value) == error) {
+      return *this;
     }
 
-    template <class... U>
-    Try(U&&... value) requires std::is_constructible_v<T, U...>
-        : _value(std::in_place_type<T>, std::forward<U>(value)...) {}
+    _value.template emplace<std::exception_ptr>(error);
+    return *this;
+  }
 
-    Try(std::exception_ptr error) : _value(error) {}
+  template <class... U>
+  Try(U&&... value)
+    requires std::is_constructible_v<T, U...>
+      : _value(std::in_place_type<T>, std::forward<U>(value)...) {}
 
-private:
-    Try(const Try&) = delete;
-    Try& operator=(const Try&) = delete;
+  Try(std::exception_ptr error) : _value(error) {}
 
-public:
-    constexpr bool available() const noexcept {
-        return !std::holds_alternative<std::monostate>(_value);
-    }
-    constexpr bool hasError() const noexcept {
-        return std::holds_alternative<std::exception_ptr>(_value);
-    }
-    const T& value() const& {
-        checkHasTry();
-        return std::get<T>(_value);
-    }
-    T& value() & {
-        checkHasTry();
-        return std::get<T>(_value);
-    }
-    T&& value() && {
-        checkHasTry();
-        return std::move(std::get<T>(_value));
-    }
-    const T&& value() const&& {
-        checkHasTry();
-        return std::move(std::get<T>(_value));
-    }
+ private:
+  Try(const Try&) = delete;
+  Try& operator=(const Try&) = delete;
 
-    template <class... Args>
-    T& emplace(Args&&... args) {
-        return _value.template emplace<T>(std::forward<Args>(args)...);
+ public:
+  constexpr bool available() const noexcept { return !std::holds_alternative<std::monostate>(_value); }
+  constexpr bool hasError() const noexcept { return std::holds_alternative<std::exception_ptr>(_value); }
+  const T& value() const& {
+    checkHasTry();
+    return std::get<T>(_value);
+  }
+  T& value() & {
+    checkHasTry();
+    return std::get<T>(_value);
+  }
+  T&& value() && {
+    checkHasTry();
+    return std::move(std::get<T>(_value));
+  }
+  const T&& value() const&& {
+    checkHasTry();
+    return std::move(std::get<T>(_value));
+  }
+
+  template <class... Args>
+  T& emplace(Args&&... args) {
+    return _value.template emplace<T>(std::forward<Args>(args)...);
+  }
+
+  void setException(std::exception_ptr error) {
+    if (std::holds_alternative<std::exception_ptr>(_value) && std::get<std::exception_ptr>(_value) == error) {
+      return;
     }
+    _value.template emplace<std::exception_ptr>(error);
+  }
+  std::exception_ptr getException() const {
+    logicAssert(std::holds_alternative<std::exception_ptr>(_value), "Try object do not has an error");
+    return std::get<std::exception_ptr>(_value);
+  }
 
-    void setException(std::exception_ptr error) {
-        if (std::holds_alternative<std::exception_ptr>(_value) &&
-            std::get<std::exception_ptr>(_value) == error) {
-            return;
-        }
-        _value.template emplace<std::exception_ptr>(error);
+  operator Try<void>() const;
+
+ private:
+  AS_INLINE void checkHasTry() const {
+    if (std::holds_alternative<T>(_value)) AS_LIKELY {
+        return;
+      }
+    else if (std::holds_alternative<std::exception_ptr>(_value)) {
+      std::rethrow_exception(std::get<std::exception_ptr>(_value));
+    } else if (std::holds_alternative<std::monostate>(_value)) {
+      throw std::logic_error("Try object is empty");
+    } else {
+      assert(false);
     }
-    std::exception_ptr getException() const {
-        logicAssert(std::holds_alternative<std::exception_ptr>(_value),
-                    "Try object do not has an error");
-        return std::get<std::exception_ptr>(_value);
-    }
+  }
 
-    operator Try<void>() const;
+ private:
+  std::variant<std::monostate, T, std::exception_ptr> _value;
 
-private:
-    AS_INLINE void checkHasTry() const {
-        if (std::holds_alternative<T>(_value))
-            AS_LIKELY { return; }
-        else if (std::holds_alternative<std::exception_ptr>(_value)) {
-            std::rethrow_exception(std::get<std::exception_ptr>(_value));
-        } else if (std::holds_alternative<std::monostate>(_value)) {
-            throw std::logic_error("Try object is empty");
-        } else {
-            assert(false);
-        }
-    }
-
-private:
-    std::variant<std::monostate, T, std::exception_ptr> _value;
-
-private:
-    friend Try<Unit>;
+ private:
+  friend Try<Unit>;
 };
 
 template <>
 class Try<void> {
-public:
-    Try() {}
-    Try(std::exception_ptr error) : _error(error) {}
+ public:
+  Try() {}
+  Try(std::exception_ptr error) : _error(error) {}
 
-    Try& operator=(std::exception_ptr error) {
-        _error = error;
-        return *this;
+  Try& operator=(std::exception_ptr error) {
+    _error = error;
+    return *this;
+  }
+
+ public:
+  Try(Try&& other) : _error(std::move(other._error)) {}
+  Try& operator=(Try&& other) {
+    if (this != &other) {
+      std::swap(_error, other._error);
     }
+    return *this;
+  }
 
-public:
-    Try(Try&& other) : _error(std::move(other._error)) {}
-    Try& operator=(Try&& other) {
-        if (this != &other) {
-            std::swap(_error, other._error);
-        }
-        return *this;
+ public:
+  void value() {
+    if (_error) {
+      std::rethrow_exception(_error);
     }
+  }
 
-public:
-    void value() {
-        if (_error) {
-            std::rethrow_exception(_error);
-        }
-    }
+  bool hasError() const { return _error.operator bool(); }
 
-    bool hasError() const { return _error.operator bool(); }
+  void setException(std::exception_ptr error) { _error = error; }
+  std::exception_ptr getException() const { return _error; }
 
-    void setException(std::exception_ptr error) { _error = error; }
-    std::exception_ptr getException() const { return _error; }
+ private:
+  std::exception_ptr _error;
 
-private:
-    std::exception_ptr _error;
-
-private:
-    friend Try<Unit>;
+ private:
+  friend Try<Unit>;
 };
 
 template <class T>
 Try<T>::operator Try<void>() const {
-    if (hasError()) {
-        return Try<void>(getException());
-    }
-    return Try<void>();
+  if (hasError()) {
+    return Try<void>(getException());
+  }
+  return Try<void>();
 }
 
 template <class T>
@@ -197,18 +192,17 @@ Try(T) -> Try<T>;
 
 template <typename F, typename... Args>
 auto makeTryCall(F&& f, Args&&... args) {
-    using T = std::invoke_result_t<F, Args...>;
-    try {
-        if constexpr (std::is_void_v<T>) {
-            std::invoke(std::forward<F>(f), std::forward<Args>(args)...);
-            return Try<void>();
-        } else {
-            return Try<T>(
-                std::invoke(std::forward<F>(f), std::forward<Args>(args)...));
-        }
-    } catch (...) {
-        return Try<T>(std::current_exception());
+  using T = std::invoke_result_t<F, Args...>;
+  try {
+    if constexpr (std::is_void_v<T>) {
+      std::invoke(std::forward<F>(f), std::forward<Args>(args)...);
+      return Try<void>();
+    } else {
+      return Try<T>(std::invoke(std::forward<F>(f), std::forward<Args>(args)...));
     }
+  } catch (...) {
+    return Try<T>(std::current_exception());
+  }
 }
 
 }  // namespace async_simple

@@ -18,6 +18,7 @@
 
 #ifndef ASYNC_SIMPLE_USE_MODULES
 #include <mutex>
+
 #include "async_simple/coro/Lazy.h"
 #include "async_simple/coro/SpinLock.h"
 
@@ -31,225 +32,206 @@ class ConditionVariableAwaiter;
 
 template <class Lock>
 class ConditionVariable {
-public:
-    ConditionVariable() noexcept {}
-    ~ConditionVariable() {}
+ public:
+  ConditionVariable() noexcept {}
+  ~ConditionVariable() {}
 
-    ConditionVariable(const ConditionVariable&) = delete;
-    ConditionVariable& operator=(const ConditionVariable&) = delete;
+  ConditionVariable(const ConditionVariable&) = delete;
+  ConditionVariable& operator=(const ConditionVariable&) = delete;
 
-    void notify() noexcept { notifyAll(); }
-    void notifyOne() noexcept;
-    void notifyAll() noexcept;
+  void notify() noexcept { notifyAll(); }
+  void notifyOne() noexcept;
+  void notifyAll() noexcept;
 
-    template <class Pred>
-    Lazy<> wait(Lock& lock, Pred&& pred) noexcept;
+  template <class Pred>
+  Lazy<> wait(Lock& lock, Pred&& pred) noexcept;
 
-private:
-    void resumeWaiters(ConditionVariableAwaiter<Lock>* awaiters);
-    static Lazy<> reacquireWithoutCancellation(Lock& lock);
+ private:
+  void resumeWaiters(ConditionVariableAwaiter<Lock>* awaiters);
+  static Lazy<> reacquireWithoutCancellation(Lock& lock);
 
-private:
-    friend class ConditionVariableAwaiter<Lock>;
-    std::atomic<ConditionVariableAwaiter<Lock>*> _awaiters = nullptr;
-    SpinLock _notifyLock;
+ private:
+  friend class ConditionVariableAwaiter<Lock>;
+  std::atomic<ConditionVariableAwaiter<Lock>*> _awaiters = nullptr;
+  SpinLock _notifyLock;
 };
 
 template <class Lock>
 class ConditionVariableAwaiter {
-public:
-    ConditionVariableAwaiter(ConditionVariable<Lock>* cv, Lock& lock) noexcept
-        : _cv(cv), _lock(lock) {}
+ public:
+  ConditionVariableAwaiter(ConditionVariable<Lock>* cv, Lock& lock) noexcept : _cv(cv), _lock(lock) {}
 
-    bool await_ready() const noexcept { return false; }
+  bool await_ready() const noexcept { return false; }
 
-    void await_suspend(std::coroutine_handle<> continuation) noexcept {
-        _continuation = continuation;
-        std::unique_lock<Lock> lock{_lock, std::adopt_lock};
-        auto awaitings = _cv->_awaiters.load(std::memory_order_relaxed);
-        do {
-            _next = awaitings;
-        } while (!_cv->_awaiters.compare_exchange_weak(
-            awaitings, this, std::memory_order_release,
-            std::memory_order_acquire));
-    }
-    void await_resume() const noexcept {}
+  void await_suspend(std::coroutine_handle<> continuation) noexcept {
+    _continuation = continuation;
+    std::unique_lock<Lock> lock{_lock, std::adopt_lock};
+    auto awaitings = _cv->_awaiters.load(std::memory_order_relaxed);
+    do {
+      _next = awaitings;
+    } while (!_cv->_awaiters.compare_exchange_weak(awaitings, this, std::memory_order_release, std::memory_order_acquire));
+  }
+  void await_resume() const noexcept {}
 
-public:
-    ConditionVariable<Lock>* _cv;
-    Lock& _lock;
+ public:
+  ConditionVariable<Lock>* _cv;
+  Lock& _lock;
 
-private:
-    friend class ConditionVariable<Lock>;
-    ConditionVariableAwaiter<Lock>* _next = nullptr;
-    std::coroutine_handle<> _continuation;
+ private:
+  friend class ConditionVariable<Lock>;
+  ConditionVariableAwaiter<Lock>* _next = nullptr;
+  std::coroutine_handle<> _continuation;
 };
 
 template <class Lock>
-inline Lazy<> ConditionVariable<Lock>::reacquireWithoutCancellation(
-    Lock& lock) {
-    auto* slot = co_await CurrentSlot{};
-    // wait() must restore lock ownership before returning or propagating
-    // cancellation. Mask signals so cancellation cannot interrupt this
-    // reacquisition step. If reacquisition otherwise fails, terminate rather
-    // than violate this contract.
-    try {
-        if (slot) {
-            auto guard = slot->setScopedFilter(SignalType::None);
-            co_await lock.coLock();
-        } else {
-            co_await lock.coLock();
-        }
-    } catch (...) {
-        std::terminate();
+inline Lazy<> ConditionVariable<Lock>::reacquireWithoutCancellation(Lock& lock) {
+  auto* slot = co_await CurrentSlot{};
+  // wait() must restore lock ownership before returning or propagating
+  // cancellation. Mask signals so cancellation cannot interrupt this
+  // reacquisition step. If reacquisition otherwise fails, terminate rather
+  // than violate this contract.
+  try {
+    if (slot) {
+      auto guard = slot->setScopedFilter(SignalType::None);
+      co_await lock.coLock();
+    } else {
+      co_await lock.coLock();
     }
+  } catch (...) {
+    std::terminate();
+  }
 }
 
 template <class Lock>
 template <class Pred>
 inline Lazy<> ConditionVariable<Lock>::wait(Lock& lock, Pred&& pred) noexcept {
-    while (!pred()) {
-        co_await ConditionVariableAwaiter<Lock>{this, lock};
-        co_await reacquireWithoutCancellation(lock);
-        // The filter has been restored and the caller now owns the lock,
-        // so propagating cancellation is safe for its RAII lock guard.
-        auto* slot = co_await CurrentSlot{};
-        signalHelper{SignalType::Terminate}.checkHasCanceled(slot);
-    }
-    co_return;
+  while (!pred()) {
+    co_await ConditionVariableAwaiter<Lock>{this, lock};
+    co_await reacquireWithoutCancellation(lock);
+    // The filter has been restored and the caller now owns the lock,
+    // so propagating cancellation is safe for its RAII lock guard.
+    auto* slot = co_await CurrentSlot{};
+    signalHelper{SignalType::Terminate}.checkHasCanceled(slot);
+  }
+  co_return;
 }
 
 template <class Lock>
 inline void ConditionVariable<Lock>::notifyAll() noexcept {
-    ConditionVariableAwaiter<Lock>* awaitings = nullptr;
-    {
-        ScopedSpinLock notifyLock(_notifyLock);
-        awaitings = _awaiters.load(std::memory_order_acquire);
-        while (!_awaiters.compare_exchange_weak(awaitings, nullptr,
-                                                std::memory_order_acq_rel,
-                                                std::memory_order_acquire))
-            ;
-    }
-    resumeWaiters(awaitings);
+  ConditionVariableAwaiter<Lock>* awaitings = nullptr;
+  {
+    ScopedSpinLock notifyLock(_notifyLock);
+    awaitings = _awaiters.load(std::memory_order_acquire);
+    while (!_awaiters.compare_exchange_weak(awaitings, nullptr, std::memory_order_acq_rel, std::memory_order_acquire));
+  }
+  resumeWaiters(awaitings);
 }
 
 template <class Lock>
 inline void ConditionVariable<Lock>::notifyOne() noexcept {
-    ConditionVariableAwaiter<Lock>* awaitings = nullptr;
-    {
-        ScopedSpinLock notifyLock(_notifyLock);
-        awaitings = _awaiters.load(std::memory_order_acquire);
-        while (awaitings &&
-               !_awaiters.compare_exchange_weak(awaitings, awaitings->_next,
-                                                std::memory_order_acq_rel,
-                                                std::memory_order_acquire))
-            ;
-    }
+  ConditionVariableAwaiter<Lock>* awaitings = nullptr;
+  {
+    ScopedSpinLock notifyLock(_notifyLock);
+    awaitings = _awaiters.load(std::memory_order_acquire);
+    while (awaitings &&
+           !_awaiters.compare_exchange_weak(awaitings, awaitings->_next, std::memory_order_acq_rel, std::memory_order_acquire));
+  }
 
-    if (!awaitings) {
-        return;
-    }
-    awaitings->_next = nullptr;
-    resumeWaiters(awaitings);
+  if (!awaitings) {
+    return;
+  }
+  awaitings->_next = nullptr;
+  resumeWaiters(awaitings);
 }
 
 template <class Lock>
-inline void ConditionVariable<Lock>::resumeWaiters(
-    ConditionVariableAwaiter<Lock>* awaiters) {
-    while (awaiters) {
-        auto* prev = awaiters;
-        awaiters = awaiters->_next;
-        prev->_continuation.resume();
-    }
+inline void ConditionVariable<Lock>::resumeWaiters(ConditionVariableAwaiter<Lock>* awaiters) {
+  while (awaiters) {
+    auto* prev = awaiters;
+    awaiters = awaiters->_next;
+    prev->_continuation.resume();
+  }
 }
 
 template <>
 class ConditionVariableAwaiter<void>;
 template <>
 class ConditionVariable<void> {
-public:
-    using pointer_type = void*;
+ public:
+  using pointer_type = void*;
 
-public:
-    ConditionVariable() noexcept {}
-    ~ConditionVariable() {}
+ public:
+  ConditionVariable() noexcept {}
+  ~ConditionVariable() {}
 
-    ConditionVariable(const ConditionVariable&) = delete;
-    ConditionVariable& operator=(const ConditionVariable&) = delete;
+  ConditionVariable(const ConditionVariable&) = delete;
+  ConditionVariable& operator=(const ConditionVariable&) = delete;
 
-    void notify() noexcept;
-    ConditionVariableAwaiter<void> wait() noexcept;
-    void reset() noexcept;
+  void notify() noexcept;
+  ConditionVariableAwaiter<void> wait() noexcept;
+  void reset() noexcept;
 
-private:
-    void resumeWaiters(ConditionVariableAwaiter<void>* awaiters);
+ private:
+  void resumeWaiters(ConditionVariableAwaiter<void>* awaiters);
 
-private:
-    friend class ConditionVariableAwaiter<void>;
-    std::atomic<pointer_type> _awaiters = nullptr;
+ private:
+  friend class ConditionVariableAwaiter<void>;
+  std::atomic<pointer_type> _awaiters = nullptr;
 };
 
 template <>
 class ConditionVariableAwaiter<void> {
-public:
-    using pointer_type = void*;
+ public:
+  using pointer_type = void*;
 
-public:
-    ConditionVariableAwaiter(ConditionVariable<void>* cv) noexcept : _cv(cv) {}
+ public:
+  ConditionVariableAwaiter(ConditionVariable<void>* cv) noexcept : _cv(cv) {}
 
-    bool await_ready() const noexcept {
-        return static_cast<pointer_type>(_cv) ==
-               _cv->_awaiters.load(std::memory_order_acquire);
-    }
-    bool await_suspend(std::coroutine_handle<> continuation) noexcept {
-        _continuation = continuation;
-        pointer_type awaitings = _cv->_awaiters.load(std::memory_order_acquire);
-        do {
-            if (awaitings == static_cast<pointer_type>(_cv)) {
-                return false;
-            }
-            _next = static_cast<ConditionVariableAwaiter<void>*>(awaitings);
-        } while (!_cv->_awaiters.compare_exchange_weak(
-            awaitings, static_cast<pointer_type>(this),
-            std::memory_order_release, std::memory_order_acquire));
-        return true;
-    }
-    void await_resume() const noexcept {}
+  bool await_ready() const noexcept { return static_cast<pointer_type>(_cv) == _cv->_awaiters.load(std::memory_order_acquire); }
+  bool await_suspend(std::coroutine_handle<> continuation) noexcept {
+    _continuation = continuation;
+    pointer_type awaitings = _cv->_awaiters.load(std::memory_order_acquire);
+    do {
+      if (awaitings == static_cast<pointer_type>(_cv)) {
+        return false;
+      }
+      _next = static_cast<ConditionVariableAwaiter<void>*>(awaitings);
+    } while (!_cv->_awaiters.compare_exchange_weak(awaitings, static_cast<pointer_type>(this), std::memory_order_release,
+                                                   std::memory_order_acquire));
+    return true;
+  }
+  void await_resume() const noexcept {}
 
-public:
-    ConditionVariable<void>* _cv;
+ public:
+  ConditionVariable<void>* _cv;
 
-private:
-    friend class ConditionVariable<void>;
-    ConditionVariableAwaiter<void>* _next = nullptr;
-    std::coroutine_handle<> _continuation;
+ private:
+  friend class ConditionVariable<void>;
+  ConditionVariableAwaiter<void>* _next = nullptr;
+  std::coroutine_handle<> _continuation;
 };
 
-inline ConditionVariableAwaiter<void> ConditionVariable<void>::wait() noexcept {
-    return ConditionVariableAwaiter<void>{this};
-}
+inline ConditionVariableAwaiter<void> ConditionVariable<void>::wait() noexcept { return ConditionVariableAwaiter<void>{this}; }
 
 inline void ConditionVariable<void>::notify() noexcept {
-    pointer_type self = static_cast<pointer_type>(this);
-    pointer_type awaitings =
-        _awaiters.exchange(self, std::memory_order_acq_rel);
-    if (awaitings != self) {
-        resumeWaiters(static_cast<ConditionVariableAwaiter<void>*>(awaitings));
-    }
+  pointer_type self = static_cast<pointer_type>(this);
+  pointer_type awaitings = _awaiters.exchange(self, std::memory_order_acq_rel);
+  if (awaitings != self) {
+    resumeWaiters(static_cast<ConditionVariableAwaiter<void>*>(awaitings));
+  }
 }
 
 inline void ConditionVariable<void>::reset() noexcept {
-    pointer_type self = static_cast<pointer_type>(this);
-    _awaiters.compare_exchange_strong(self, nullptr, std::memory_order_relaxed);
+  pointer_type self = static_cast<pointer_type>(this);
+  _awaiters.compare_exchange_strong(self, nullptr, std::memory_order_relaxed);
 }
 
-inline void ConditionVariable<void>::resumeWaiters(
-    ConditionVariableAwaiter<void>* awaiters) {
-    while (awaiters) {
-        auto* prev = awaiters;
-        awaiters = awaiters->_next;
-        prev->_continuation.resume();
-    }
+inline void ConditionVariable<void>::resumeWaiters(ConditionVariableAwaiter<void>* awaiters) {
+  while (awaiters) {
+    auto* prev = awaiters;
+    awaiters = awaiters->_next;
+    prev->_continuation.resume();
+  }
 }
 
 using Notifier = ConditionVariable<void>;

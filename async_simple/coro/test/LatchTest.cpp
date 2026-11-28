@@ -23,55 +23,55 @@
 namespace async_simple::coro {
 
 class LatchTest : public FUTURE_TESTBASE {
-public:
-    LatchTest() : _executor(4) {}
-    void caseSetUp() override {}
-    void caseTearDown() override {}
+ public:
+  LatchTest() : _executor(4) {}
+  void caseSetUp() override {}
+  void caseTearDown() override {}
 
-    executors::SimpleExecutor _executor;
+  executors::SimpleExecutor _executor;
 };
 
 TEST_F(LatchTest, testWorkDone) {
-    struct job {
-        const std::string name;
-        std::string product{"not worked"};
+  struct job {
+    const std::string name;
+    std::string product{"not worked"};
 
-    } jobs[] = {{"annika"}, {"buru"}, {"chuck"}};
+  } jobs[] = {{"annika"}, {"buru"}, {"chuck"}};
 
-    Latch work_done{std::size(jobs)};
-    Latch start_up{1};
+  Latch work_done{std::size(jobs)};
+  Latch start_up{1};
 
-    auto work = [&](job& my_job) -> Lazy<> {
-        co_await start_up.wait();
-        EXPECT_EQ(my_job.product, my_job.name + " worked");
+  auto work = [&](job& my_job) -> Lazy<> {
+    co_await start_up.wait();
+    EXPECT_EQ(my_job.product, my_job.name + " worked");
 
-        my_job.product = my_job.name + " done";
-        co_await work_done.count_down();
-    };
+    my_job.product = my_job.name + " done";
+    co_await work_done.count_down();
+  };
 
-    std::cout << "Work starting... ";
+  std::cout << "Work starting... ";
+  for (auto& job : jobs) {
+    auto lazy = work(job).via(&_executor);
+    lazy.detach();
+  }
+
+  auto wait_lazy = [&]() -> Lazy<> {
+    std::cout << "done\n";
     for (auto& job : jobs) {
-        auto lazy = work(job).via(&_executor);
-        lazy.detach();
+      job.product = job.name + " worked";
     }
+    co_await start_up.count_down();
 
-    auto wait_lazy = [&]() -> Lazy<> {
-        std::cout << "done\n";
-        for (auto& job : jobs) {
-            job.product = job.name + " worked";
-        }
-        co_await start_up.count_down();
+    co_await work_done.wait();
 
-        co_await work_done.wait();
+    std::cout << "Workers finished... ";
+    for (auto const& job : jobs) {
+      EXPECT_EQ(job.product, job.name + " done");
+    }
+    std::cout << "done\n";
+  };
 
-        std::cout << "Workers finished... ";
-        for (auto const& job : jobs) {
-            EXPECT_EQ(job.product, job.name + " done");
-        }
-        std::cout << "done\n";
-    };
-
-    syncAwait(wait_lazy().via(&_executor));
+  syncAwait(wait_lazy().via(&_executor));
 }
 
 }  // namespace async_simple::coro

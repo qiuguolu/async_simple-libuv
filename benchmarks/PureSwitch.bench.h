@@ -14,5 +14,5 @@
  * limitations under the License.
  */
 #include "benchmark/benchmark.h"
-void Generator_pure_switch_bench(benchmark::State &state);
-void Uthread_pure_switch_bench(benchmark::State &state);
+void Generator_pure_switch_bench(benchmark::State& state);
+void Uthread_pure_switch_bench(benchmark::State& state);

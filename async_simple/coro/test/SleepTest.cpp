@@ -15,8 +15,14 @@
  */
 
 #include <gtest/gtest.h>
+
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
+#include <iostream>
+#include <thread>
+#include <vector>
 
 #include "async_simple/Executor.h"
 #include "async_simple/Signal.h"
@@ -27,12 +33,6 @@
 #include "async_simple/executors/SimpleExecutor.h"
 #include "async_simple/test/unittest.h"
 
-#include <chrono>
-#include <future>
-#include <iostream>
-#include <thread>
-#include <vector>
-
 using namespace std;
 using namespace std::chrono_literals;
 
@@ -41,141 +41,132 @@ namespace async_simple {
 namespace coro {
 
 class SleepTest : public FUTURE_TESTBASE {
-public:
-    void caseSetUp() override {}
-    void caseTearDown() override {}
+ public:
+  void caseSetUp() override {}
+  void caseTearDown() override {}
 };
 
 TEST_F(SleepTest, testSleep) {
-    executors::SimpleExecutor e1(5);
+  executors::SimpleExecutor e1(5);
 
-    auto sleepTask = [&]() -> Lazy<> {
-        auto current = co_await CurrentExecutor();
-        EXPECT_EQ(&e1, current);
+  auto sleepTask = [&]() -> Lazy<> {
+    auto current = co_await CurrentExecutor();
+    EXPECT_EQ(&e1, current);
 
-        auto startTime = std::chrono::system_clock::now();
-        co_await coro::sleep(1s);
-        auto endTime = std::chrono::system_clock::now();
+    auto startTime = std::chrono::system_clock::now();
+    co_await coro::sleep(1s);
+    auto endTime = std::chrono::system_clock::now();
 
-        current = co_await CurrentExecutor();
-        EXPECT_EQ(&e1, current);
+    current = co_await CurrentExecutor();
+    EXPECT_EQ(&e1, current);
 
-        auto duration = endTime - startTime;
-        cout << std::chrono::duration_cast<std::chrono::milliseconds>(duration)
-                    .count()
-             << endl;
+    auto duration = endTime - startTime;
+    cout << std::chrono::duration_cast<std::chrono::milliseconds>(duration).count() << endl;
+  };
+
+  syncAwait(sleepTask().via(&e1));
+
+  auto sleepTask2 = [&]() -> Lazy<> {
+    auto current = co_await CurrentExecutor();
+    EXPECT_EQ(&e1, current);
+
+    auto startTime = std::chrono::system_clock::now();
+    co_await coro::sleep(900ms);
+    auto endTime = std::chrono::system_clock::now();
+
+    current = co_await CurrentExecutor();
+    EXPECT_EQ(&e1, current);
+
+    auto duration = endTime - startTime;
+    cout << std::chrono::duration_cast<std::chrono::milliseconds>(duration).count() << endl;
+  };
+
+  syncAwait(sleepTask2().via(&e1));
+
+  auto sleepTask3 = [&]() -> Lazy<> {
+    class Executor : public async_simple::Executor {
+     public:
+      Executor() = default;
+      virtual bool schedule(Func) override { return true; }
+      virtual void schedule(Func func, Duration dur) override {
+        std::thread([this, func = std::move(func), dur]() {
+          id = std::this_thread::get_id();
+          std::this_thread::sleep_for(dur);
+          func();
+        }).detach();
+      }
+      virtual void schedule(Func func, Duration dur, uint64_t, Slot*) override { schedule(std::move(func), dur); }
+
+      std::thread::id id;
     };
+    Executor ex;
+    auto startTime = std::chrono::system_clock::now();
+    co_await coro::sleep(&ex, 900ms);
+    auto endTime = std::chrono::system_clock::now();
 
-    syncAwait(sleepTask().via(&e1));
+    std::cout << std::this_thread::get_id() << std::endl;
+    std::cout << ex.id << std::endl;
 
-    auto sleepTask2 = [&]() -> Lazy<> {
-        auto current = co_await CurrentExecutor();
-        EXPECT_EQ(&e1, current);
+    EXPECT_EQ(std::this_thread::get_id(), ex.id);
 
-        auto startTime = std::chrono::system_clock::now();
-        co_await coro::sleep(900ms);
-        auto endTime = std::chrono::system_clock::now();
+    auto duration = endTime - startTime;
+    cout << std::chrono::duration_cast<std::chrono::milliseconds>(duration).count() << endl;
+  };
 
-        current = co_await CurrentExecutor();
-        EXPECT_EQ(&e1, current);
-
-        auto duration = endTime - startTime;
-        cout << std::chrono::duration_cast<std::chrono::milliseconds>(duration)
-                    .count()
-             << endl;
-    };
-
-    syncAwait(sleepTask2().via(&e1));
-
-    auto sleepTask3 = [&]() -> Lazy<> {
-        class Executor : public async_simple::Executor {
-        public:
-            Executor() = default;
-            virtual bool schedule(Func) override { return true; }
-            virtual void schedule(Func func, Duration dur) override {
-                std::thread([this, func = std::move(func), dur]() {
-                    id = std::this_thread::get_id();
-                    std::this_thread::sleep_for(dur);
-                    func();
-                }).detach();
-            }
-            virtual void schedule(Func func, Duration dur, uint64_t,
-                                  Slot*) override {
-                schedule(std::move(func), dur);
-            }
-
-            std::thread::id id;
-        };
-        Executor ex;
-        auto startTime = std::chrono::system_clock::now();
-        co_await coro::sleep(&ex, 900ms);
-        auto endTime = std::chrono::system_clock::now();
-
-        std::cout << std::this_thread::get_id() << std::endl;
-        std::cout << ex.id << std::endl;
-
-        EXPECT_EQ(std::this_thread::get_id(), ex.id);
-
-        auto duration = endTime - startTime;
-        cout << std::chrono::duration_cast<std::chrono::milliseconds>(duration)
-                    .count()
-             << endl;
-    };
-
-    syncAwait(sleepTask3().via(&e1));
+  syncAwait(sleepTask3().via(&e1));
 }
 
 Lazy<void> cancelSleep() {
-    auto executor = co_await CurrentExecutor{};
-    auto sleep = [](int i, std::atomic<int>& cnt) -> Lazy<void> {
-        bool cancel_flag = false;
-        try {
-            co_await async_simple::coro::sleep(i * 2s);
-        } catch (const async_simple::SignalException& err) {
-            ++cnt;
-            cancel_flag = true;
-            EXPECT_TRUE(err.value() == async_simple::Terminate);
-        }
-        auto slot = co_await async_simple::coro::CurrentSlot{};
-        auto ok = slot->signal()->emits(SignalType::Terminate);
-        if (ok) {
-            std::cout << "Coro " << i << " emit cancel work" << std::endl;
-        } else {
-            EXPECT_TRUE(cancel_flag);
-        }
-        co_return;
-    };
-    {
-        std::vector<RescheduleLazy<void>> works;
-        std::atomic<int> cnt;
-        auto tp1 = std::chrono::steady_clock::now();
-        for (int i = 0; i < 100; ++i) {
-            works.emplace_back(sleep(i, cnt).via(executor));
-        }
-        co_await async_simple::coro::collectAll(std::move(works));
-        auto tp2 = std::chrono::steady_clock::now();
-        EXPECT_EQ(cnt, 99);
-        std::cout << "cost time: " << (tp2 - tp1) / 1ms << "ms" << std::endl;
-        EXPECT_LE((tp2 - tp1) / 1ms, 1800);
+  auto executor = co_await CurrentExecutor{};
+  auto sleep = [](int i, std::atomic<int>& cnt) -> Lazy<void> {
+    bool cancel_flag = false;
+    try {
+      co_await async_simple::coro::sleep(i * 2s);
+    } catch (const async_simple::SignalException& err) {
+      ++cnt;
+      cancel_flag = true;
+      EXPECT_TRUE(err.value() == async_simple::Terminate);
     }
-    {
-        std::vector<RescheduleLazy<void>> works;
-        std::atomic<int> cnt;
-        auto tp1 = std::chrono::steady_clock::now();
-        for (int i = 99; i >= 0; --i) {
-            works.emplace_back(sleep(i, cnt).via(executor));
-        }
-        co_await async_simple::coro::collectAll(std::move(works));
-        auto tp2 = std::chrono::steady_clock::now();
-        EXPECT_EQ(cnt, 99);
-        std::cout << "cost time: " << (tp2 - tp1) / 1ms << "ms" << std::endl;
-        EXPECT_LE((tp2 - tp1) / 1ms, 1800);
+    auto slot = co_await async_simple::coro::CurrentSlot{};
+    auto ok = slot->signal()->emits(SignalType::Terminate);
+    if (ok) {
+      std::cout << "Coro " << i << " emit cancel work" << std::endl;
+    } else {
+      EXPECT_TRUE(cancel_flag);
     }
+    co_return;
+  };
+  {
+    std::vector<RescheduleLazy<void>> works;
+    std::atomic<int> cnt;
+    auto tp1 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100; ++i) {
+      works.emplace_back(sleep(i, cnt).via(executor));
+    }
+    co_await async_simple::coro::collectAll(std::move(works));
+    auto tp2 = std::chrono::steady_clock::now();
+    EXPECT_EQ(cnt, 99);
+    std::cout << "cost time: " << (tp2 - tp1) / 1ms << "ms" << std::endl;
+    EXPECT_LE((tp2 - tp1) / 1ms, 1800);
+  }
+  {
+    std::vector<RescheduleLazy<void>> works;
+    std::atomic<int> cnt;
+    auto tp1 = std::chrono::steady_clock::now();
+    for (int i = 99; i >= 0; --i) {
+      works.emplace_back(sleep(i, cnt).via(executor));
+    }
+    co_await async_simple::coro::collectAll(std::move(works));
+    auto tp2 = std::chrono::steady_clock::now();
+    EXPECT_EQ(cnt, 99);
+    std::cout << "cost time: " << (tp2 - tp1) / 1ms << "ms" << std::endl;
+    EXPECT_LE((tp2 - tp1) / 1ms, 1800);
+  }
 }
 
 TEST_F(SleepTest, testCancelSleep) {
-    executors::SimpleExecutor e1(5);
-    syncAwait(cancelSleep().via(&e1));
+  executors::SimpleExecutor e1(5);
+  syncAwait(cancelSleep().via(&e1));
 }
 
 }  // namespace coro

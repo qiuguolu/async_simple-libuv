@@ -18,6 +18,7 @@
 
 #ifndef ASYNC_SIMPLE_USE_MODULES
 #include <exception>
+
 #include "async_simple/Common.h"
 #include "async_simple/Future.h"
 
@@ -36,88 +37,89 @@ class Future;
 // we could call setException().
 template <typename T>
 class Promise {
-public:
-    using value_type = std::conditional_t<std::is_void_v<T>, Unit, T>;
-    Promise() : _sharedState(new FutureState<value_type>()), _hasFuture(false) {
-        _sharedState->attachPromise();
+ public:
+  using value_type = std::conditional_t<std::is_void_v<T>, Unit, T>;
+  Promise() : _sharedState(new FutureState<value_type>()), _hasFuture(false) { _sharedState->attachPromise(); }
+  ~Promise() {
+    if (_sharedState) {
+      _sharedState->detachPromise();
     }
-    ~Promise() {
-        if (_sharedState) {
-            _sharedState->detachPromise();
-        }
-    }
+  }
 
-    Promise(const Promise& other) {
-        _sharedState = other._sharedState;
-        _hasFuture = other._hasFuture;
-        _sharedState->attachPromise();
+  Promise(const Promise& other) {
+    _sharedState = other._sharedState;
+    _hasFuture = other._hasFuture;
+    _sharedState->attachPromise();
+  }
+  Promise& operator=(const Promise& other) {
+    if (this == &other) {
+      return *this;
     }
-    Promise& operator=(const Promise& other) {
-        if (this == &other) {
-            return *this;
-        }
-        this->~Promise();
-        _sharedState = other._sharedState;
-        _hasFuture = other._hasFuture;
-        _sharedState->attachPromise();
-        return *this;
-    }
+    this->~Promise();
+    _sharedState = other._sharedState;
+    _hasFuture = other._hasFuture;
+    _sharedState->attachPromise();
+    return *this;
+  }
 
-    Promise(Promise<T>&& other)
-        : _sharedState(other._sharedState), _hasFuture(other._hasFuture) {
-        other._sharedState = nullptr;
-        other._hasFuture = false;
-    }
-    Promise& operator=(Promise<T>&& other) {
-        std::swap(_sharedState, other._sharedState);
-        std::swap(_hasFuture, other._hasFuture);
-        return *this;
-    }
+  Promise(Promise<T>&& other) : _sharedState(other._sharedState), _hasFuture(other._hasFuture) {
+    other._sharedState = nullptr;
+    other._hasFuture = false;
+  }
+  Promise& operator=(Promise<T>&& other) {
+    std::swap(_sharedState, other._sharedState);
+    std::swap(_hasFuture, other._hasFuture);
+    return *this;
+  }
 
-public:
-    Future<T> getFuture() {
-        logicAssert(valid(), "Promise is broken");
-        logicAssert(!_hasFuture, "Promise already has a future");
-        _hasFuture = true;
-        return Future<T>(_sharedState);
+ public:
+  Future<T> getFuture() {
+    logicAssert(valid(), "Promise is broken");
+    logicAssert(!_hasFuture, "Promise already has a future");
+    _hasFuture = true;
+    return Future<T>(_sharedState);
+  }
+  bool valid() const { return _sharedState != nullptr; }
+  // make the continuation back to origin context
+  Promise& checkout() {
+    if (_sharedState) {
+      _sharedState->checkout();
     }
-    bool valid() const { return _sharedState != nullptr; }
-    // make the continuation back to origin context
-    Promise& checkout() {
-        if (_sharedState) {
-            _sharedState->checkout();
-        }
-        return *this;
+    return *this;
+  }
+  Promise& forceSched() {
+    if (_sharedState) {
+      _sharedState->setForceSched();
     }
-    Promise& forceSched() {
-        if (_sharedState) {
-            _sharedState->setForceSched();
-        }
-        return *this;
-    }
+    return *this;
+  }
 
-public:
-    void setException(std::exception_ptr error) {
-        logicAssert(valid(), "Promise is broken");
-        _sharedState->setResult(Try<value_type>(error));
-    }
-    void setValue(value_type&& v) requires(!std::is_void_v<T>) {
-        logicAssert(valid(), "Promise is broken");
-        _sharedState->setResult(Try<value_type>(std::forward<T>(v)));
-    }
-    void setValue(Try<value_type>&& t) {
-        logicAssert(valid(), "Promise is broken");
-        _sharedState->setResult(std::move(t));
-    }
+ public:
+  void setException(std::exception_ptr error) {
+    logicAssert(valid(), "Promise is broken");
+    _sharedState->setResult(Try<value_type>(error));
+  }
+  void setValue(value_type&& v)
+    requires(!std::is_void_v<T>)
+  {
+    logicAssert(valid(), "Promise is broken");
+    _sharedState->setResult(Try<value_type>(std::forward<T>(v)));
+  }
+  void setValue(Try<value_type>&& t) {
+    logicAssert(valid(), "Promise is broken");
+    _sharedState->setResult(std::move(t));
+  }
 
-    void setValue() requires(std::is_void_v<T>) {
-        logicAssert(valid(), "Promise is broken");
-        _sharedState->setResult(Try<value_type>(Unit()));
-    }
+  void setValue()
+    requires(std::is_void_v<T>)
+  {
+    logicAssert(valid(), "Promise is broken");
+    _sharedState->setResult(Try<value_type>(Unit()));
+  }
 
-private:
-    FutureState<value_type>* _sharedState = nullptr;
-    bool _hasFuture = false;
+ private:
+  FutureState<value_type>* _sharedState = nullptr;
+  bool _hasFuture = false;
 };
 
 }  // namespace async_simple

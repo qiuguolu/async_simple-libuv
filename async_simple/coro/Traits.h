@@ -28,14 +28,10 @@ namespace coro {
 namespace detail {
 
 template <class T>
-concept HasCoAwaitMethod = requires(T&& awaitable) {
-    std::forward<T>(awaitable).coAwait(nullptr);
-};
+concept HasCoAwaitMethod = requires(T&& awaitable) { std::forward<T>(awaitable).coAwait(nullptr); };
 
 template <class T>
-concept HasMemberCoAwaitOperator = requires(T&& awaitable) {
-    std::forward<T>(awaitable).operator co_await();
-};
+concept HasMemberCoAwaitOperator = requires(T&& awaitable) { std::forward<T>(awaitable).operator co_await(); };
 
 #ifdef _MSC_VER
 // FIXME: MSVC compiler bug, See
@@ -44,34 +40,30 @@ template <class, class = void>
 struct HasGlobalCoAwaitOperatorHelp : std::false_type {};
 
 template <class T>
-struct HasGlobalCoAwaitOperatorHelp<
-    T, std::void_t<decltype(operator co_await(std::declval<T>()))>>
-    : std::true_type {};
+struct HasGlobalCoAwaitOperatorHelp<T, std::void_t<decltype(operator co_await(std::declval<T>()))>> : std::true_type {};
 
 template <class T>
 concept HasGlobalCoAwaitOperator = HasGlobalCoAwaitOperatorHelp<T>::value;
 #else
 template <class T>
-concept HasGlobalCoAwaitOperator = requires(T&& awaitable) {
-    operator co_await(std::forward<T>(awaitable));
-};
+concept HasGlobalCoAwaitOperator = requires(T&& awaitable) { operator co_await(std::forward<T>(awaitable)); };
 #endif
 
 template <typename Awaitable>
 auto getAwaitable(Awaitable&& awaitable) {
-    return std::forward<Awaitable>(awaitable);
+  return std::forward<Awaitable>(awaitable);
 }
 
 template <typename Awaitable>
 decltype(auto) getAwaiter(Awaitable&& awaitable) {
-    if constexpr (HasMemberCoAwaitOperator<Awaitable>)
-        return std::forward<Awaitable>(awaitable).operator co_await();
-    else if constexpr (HasGlobalCoAwaitOperator<Awaitable>)
-        return operator co_await(std::forward<Awaitable>(awaitable));
-    else if constexpr (std::is_lvalue_reference_v<Awaitable>)
-        return awaitable;
-    else
-        return getAwaitable(std::forward<Awaitable>(awaitable));
+  if constexpr (HasMemberCoAwaitOperator<Awaitable>)
+    return std::forward<Awaitable>(awaitable).operator co_await();
+  else if constexpr (HasGlobalCoAwaitOperator<Awaitable>)
+    return operator co_await(std::forward<Awaitable>(awaitable));
+  else if constexpr (std::is_lvalue_reference_v<Awaitable>)
+    return awaitable;
+  else
+    return getAwaitable(std::forward<Awaitable>(awaitable));
 }
 
 }  // namespace detail

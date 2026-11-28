@@ -24,33 +24,29 @@
 
 using namespace std::chrono;
 class ScopeRuntime {
-public:
-    explicit ScopeRuntime(const std::string& msg, int loop)
-        : _msg(msg), _loop(loop) {
-        auto d = steady_clock::now().time_since_epoch();
-        auto mic = duration_cast<nanoseconds>(d);
-        _start_time = mic.count();
+ public:
+  explicit ScopeRuntime(const std::string& msg, int loop) : _msg(msg), _loop(loop) {
+    auto d = steady_clock::now().time_since_epoch();
+    auto mic = duration_cast<nanoseconds>(d);
+    _start_time = mic.count();
+  }
+  ~ScopeRuntime() {
+    auto d = steady_clock::now().time_since_epoch();
+    auto mic = duration_cast<nanoseconds>(d);
+    long time_ns = ((mic.count() - _start_time) / _loop);
+    double time_us = time_ns / 1000.0;
+    double time_ms = time_us / 1000.0;
+    if (time_ms > 100) {
+      std::cout << std::right << std::setw(30) << _msg.data() << ": " << time_ms << " ms" << std::endl;
+    } else if (time_us > 100) {
+      std::cout << std::right << std::setw(30) << _msg.data() << ": " << time_us << " us" << std::endl;
+    } else {
+      std::cout << std::right << std::setw(30) << _msg.data() << ": " << time_ns << " ns" << std::endl;
     }
-    ~ScopeRuntime() {
-        auto d = steady_clock::now().time_since_epoch();
-        auto mic = duration_cast<nanoseconds>(d);
-        long time_ns = ((mic.count() - _start_time) / _loop);
-        double time_us = time_ns / 1000.0;
-        double time_ms = time_us / 1000.0;
-        if (time_ms > 100) {
-            std::cout << std::right << std::setw(30) << _msg.data() << ": "
-                      << time_ms << " ms" << std::endl;
-        } else if (time_us > 100) {
-            std::cout << std::right << std::setw(30) << _msg.data() << ": "
-                      << time_us << " us" << std::endl;
-        } else {
-            std::cout << std::right << std::setw(30) << _msg.data() << ": "
-                      << time_ns << " ns" << std::endl;
-        }
-    }
-    int64_t _start_time;
-    std::string _msg;
-    int _loop;
+  }
+  int64_t _start_time;
+  std::string _msg;
+  int _loop;
 };
 
 #endif

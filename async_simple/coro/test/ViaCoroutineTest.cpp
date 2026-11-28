@@ -26,43 +26,41 @@ namespace async_simple {
 namespace coro {
 
 class ViaCoroutineTest : public FUTURE_TESTBASE {
-public:
-    void caseSetUp() override {}
-    void caseTearDown() override {}
+ public:
+  void caseSetUp() override {}
+  void caseTearDown() override {}
 };
 
 std::atomic<int> check{0};
 class SimpleExecutorTest : public executors::SimpleExecutor {
-public:
-    SimpleExecutorTest(size_t tn) : SimpleExecutor(tn) {}
-    Context checkout() override {
-        check++;
-        return SimpleExecutor::checkout();
+ public:
+  SimpleExecutorTest(size_t tn) : SimpleExecutor(tn) {}
+  Context checkout() override {
+    check++;
+    return SimpleExecutor::checkout();
+  }
+  bool checkin(Func func, Context ctx, ScheduleOptions opts) override {
+    // -1 is invalid ctx for SimpleExecutor
+    if (ctx == (void*)-1) {
+      return false;
     }
-    bool checkin(Func func, Context ctx, ScheduleOptions opts) override {
-        // -1 is invalid ctx for SimpleExecutor
-        if (ctx == (void*)-1) {
-            return false;
-        }
-        check--;
-        return SimpleExecutor::checkin(func, ctx, opts);
-    }
+    check--;
+    return SimpleExecutor::checkin(func, ctx, opts);
+  }
 };
 
 class Awaiter {
-public:
-    bool await_ready() noexcept { return false; }
-    bool await_suspend(std::coroutine_handle<> continuation) noexcept {
-        return false;
-    }
-    void await_resume() noexcept {}
+ public:
+  bool await_ready() noexcept { return false; }
+  bool await_suspend(std::coroutine_handle<> continuation) noexcept { return false; }
+  void await_resume() noexcept {}
 };
 
 TEST_F(ViaCoroutineTest, SimplecheckoutEQcheckin) {
-    SimpleExecutorTest e1(10);
-    auto Task = [&]() -> Lazy<> { co_await Awaiter(); };
-    syncAwait(Task().via(&e1));
-    EXPECT_EQ(check.load(), 0);
+  SimpleExecutorTest e1(10);
+  auto Task = [&]() -> Lazy<> { co_await Awaiter(); };
+  syncAwait(Task().via(&e1));
+  EXPECT_EQ(check.load(), 0);
 }
 
 }  // namespace coro

@@ -52,16 +52,14 @@
 #if __has_cpp_attribute(clang::coro_only_destroy_when_complete)
 #define CORO_ONLY_DESTROY_WHEN_DONE [[clang::coro_only_destroy_when_complete]]
 #else
-#if defined(__alibaba_clang__) && \
-    __has_cpp_attribute(ACC::coro_only_destroy_when_complete)
+#if defined(__alibaba_clang__) && __has_cpp_attribute(ACC::coro_only_destroy_when_complete)
 #define CORO_ONLY_DESTROY_WHEN_DONE [[ACC::coro_only_destroy_when_complete]]
 #else
 #define CORO_ONLY_DESTROY_WHEN_DONE
 #endif
 #endif
 
-#if defined(ASYNC_SIMPLE_USE_MODULES) && defined(__clang__) && \
-    (__clang_major__ >= 20 && __clang_major__ < 22)
+#if defined(ASYNC_SIMPLE_USE_MODULES) && defined(__clang__) && (__clang_major__ >= 20 && __clang_major__ < 22)
 // When ASYNC_SIMPLE_USE_MODULES is defined and clang version is between 20 and 22,
 // do not define ELIDEABLE_AFTER_AWAIT due to a bug in clang.
 #define ELIDEABLE_AFTER_AWAIT
@@ -69,8 +67,7 @@
 #if __has_cpp_attribute(clang::coro_await_elidable)
 #define ELIDEABLE_AFTER_AWAIT [[clang::coro_await_elidable]]
 #else
-#if defined(__alibaba_clang__) && \
-    __has_cpp_attribute(ACC::elideable_after_await)
+#if defined(__alibaba_clang__) && __has_cpp_attribute(ACC::elideable_after_await)
 #define ELIDEABLE_AFTER_AWAIT [[ACC::elideable_after_await]]
 #else
 #define ELIDEABLE_AFTER_AWAIT

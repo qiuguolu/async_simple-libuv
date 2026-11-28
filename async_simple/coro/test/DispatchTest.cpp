@@ -23,42 +23,42 @@
 namespace async_simple::coro {
 
 struct alignas(4) AlignTest {
-    int i;
+  int i;
 };
 
 TEST(DispatchTest, testDispatch) {
-    async_simple::executors::SimpleExecutor executor1(2);
-    async_simple::executors::SimpleExecutor executor2(2);
-    auto task = [&]() -> Lazy<> {
-        Executor* ex = co_await CurrentExecutor{};
-        EXPECT_EQ(ex, &executor1);
-        co_await dispatch(&executor1);
-        ex = co_await CurrentExecutor{};
-        EXPECT_EQ(ex, &executor1);
-        co_await dispatch(&executor2);
-        ex = co_await CurrentExecutor{};
-        EXPECT_EQ(ex, &executor2);
-    };
-    async_simple::coro::syncAwait(task().via(&executor1));
+  async_simple::executors::SimpleExecutor executor1(2);
+  async_simple::executors::SimpleExecutor executor2(2);
+  auto task = [&]() -> Lazy<> {
+    Executor* ex = co_await CurrentExecutor{};
+    EXPECT_EQ(ex, &executor1);
+    co_await dispatch(&executor1);
+    ex = co_await CurrentExecutor{};
+    EXPECT_EQ(ex, &executor1);
+    co_await dispatch(&executor2);
+    ex = co_await CurrentExecutor{};
+    EXPECT_EQ(ex, &executor2);
+  };
+  async_simple::coro::syncAwait(task().via(&executor1));
 
-    auto task1 = [&]() -> Lazy<AlignTest> {
-        Executor* ex = co_await CurrentExecutor{};
-        EXPECT_EQ(ex, &executor1);
-        co_await dispatch(&executor2);
-        ex = co_await CurrentExecutor{};
-        EXPECT_EQ(ex, &executor2);
-        co_return AlignTest{2};
-    };
+  auto task1 = [&]() -> Lazy<AlignTest> {
+    Executor* ex = co_await CurrentExecutor{};
+    EXPECT_EQ(ex, &executor1);
+    co_await dispatch(&executor2);
+    ex = co_await CurrentExecutor{};
+    EXPECT_EQ(ex, &executor2);
+    co_return AlignTest{2};
+  };
 
-    auto task2 = [&]() -> Lazy<> {
-        Executor* ex = co_await CurrentExecutor{};
-        EXPECT_EQ(ex, &executor1);
-        AlignTest t = co_await task1();
-        EXPECT_EQ(t.i, 2);
-        ex = co_await CurrentExecutor{};
-        EXPECT_EQ(ex, &executor2);
-    };
-    async_simple::coro::syncAwait(task2().via(&executor1));
+  auto task2 = [&]() -> Lazy<> {
+    Executor* ex = co_await CurrentExecutor{};
+    EXPECT_EQ(ex, &executor1);
+    AlignTest t = co_await task1();
+    EXPECT_EQ(t.i, 2);
+    ex = co_await CurrentExecutor{};
+    EXPECT_EQ(ex, &executor2);
+  };
+  async_simple::coro::syncAwait(task2().via(&executor1));
 }
 
 }  // namespace async_simple::coro

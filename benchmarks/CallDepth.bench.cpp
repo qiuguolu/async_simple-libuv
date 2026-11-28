@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "CallDepth.bench.h"
+
 #include "async_simple/coro/Lazy.h"
 #include "async_simple/coro/SyncAwait.h"
 #include "async_simple/executors/SimpleExecutor.h"
@@ -32,43 +33,43 @@ using namespace async_simple::uthread;
 static int core_num = 1;
 
 int sum(int n) {
-    if (n == 0) {
-        return 0;
-    }
-    return n + sum(n - 1);
+  if (n == 0) {
+    return 0;
+  }
+  return n + sum(n - 1);
 }
 
 Lazy<int> lazy_sum(int n) {
-    if (n == 0) {
-        co_return 0;
-    }
-    co_return n + co_await lazy_sum(n - 1);
+  if (n == 0) {
+    co_return 0;
+  }
+  co_return n + co_await lazy_sum(n - 1);
 }
 
 #ifdef ASYNC_SIMPLE_BENCHMARK_UTHREAD
-void Uthread_call_depth_bench(benchmark::State &state) {
-    using namespace async_simple::uthread;
-    int n = state.range(0);
-    SimpleExecutor e(core_num);
-    for (auto _ : state) {
-        std::atomic<bool> running = true;
-        async<Launch::Current>(
-            [&running, n]() mutable {
-                sum(n);
-                running = false;
-            },
-            &e);
-        while (running) {
-        }
+void Uthread_call_depth_bench(benchmark::State& state) {
+  using namespace async_simple::uthread;
+  int n = state.range(0);
+  SimpleExecutor e(core_num);
+  for (auto _ : state) {
+    std::atomic<bool> running = true;
+    async<Launch::Current>(
+        [&running, n]() mutable {
+          sum(n);
+          running = false;
+        },
+        &e);
+    while (running) {
     }
+  }
 }
 #endif
 
-void Lazy_call_depth_bench(benchmark::State &state) {
-    using namespace async_simple::coro;
-    int n = state.range(0);
-    SimpleExecutor e(core_num);
-    for (auto _ : state) {
-        syncAwait(lazy_sum(n));
-    }
+void Lazy_call_depth_bench(benchmark::State& state) {
+  using namespace async_simple::coro;
+  int n = state.range(0);
+  SimpleExecutor e(core_num);
+  for (auto _ : state) {
+    syncAwait(lazy_sum(n));
+  }
 }

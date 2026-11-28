@@ -55,55 +55,51 @@ void moveSlotFromContinuation(LazyLocalBase* nowLocal, LazyLocalBase* preLocal);
 
 // };
 class LazyLocalBase {
-protected:
-    LazyLocalBase(char* typeinfo, Signal* signal = nullptr,
-                  SignalType type = SignalType::All)
-        : _typeinfo(typeinfo) {
-        assert(typeinfo != nullptr);
-    };
+ protected:
+  LazyLocalBase(char* typeinfo, Signal* signal = nullptr, SignalType type = SignalType::All) : _typeinfo(typeinfo) {
+    assert(typeinfo != nullptr);
+  };
 
-public:
-    LazyLocalBase(LazyLocalBase&&) = default;
-    const char* getTypeTag() const noexcept { return _typeinfo; }
-    Slot* getSlot() const noexcept { return _slot.get(); }
+ public:
+  LazyLocalBase(LazyLocalBase&&) = default;
+  const char* getTypeTag() const noexcept { return _typeinfo; }
+  Slot* getSlot() const noexcept { return _slot.get(); }
 
-    void forbidSignal() noexcept { _slot = nullptr; }
-    virtual ~LazyLocalBase(){};
-    LazyLocalBase(Signal* signal, SignalType type = SignalType::All)
-        : _typeinfo(nullptr), _slot(std::make_unique<Slot>(signal, type)) {}
-    friend void detail::moveSlotFromContinuation(LazyLocalBase* nowLocal,
-                                                 LazyLocalBase* preLocal);
+  void forbidSignal() noexcept { _slot = nullptr; }
+  virtual ~LazyLocalBase() {};
+  LazyLocalBase(Signal* signal, SignalType type = SignalType::All) : _typeinfo(nullptr), _slot(std::make_unique<Slot>(signal, type)) {}
+  friend void detail::moveSlotFromContinuation(LazyLocalBase* nowLocal, LazyLocalBase* preLocal);
 
-protected:
-    char* _typeinfo;
-    std::unique_ptr<Slot> _slot;
+ protected:
+  char* _typeinfo;
+  std::unique_ptr<Slot> _slot;
 };
 
 template <typename T>
 const T* dynamicCast(const LazyLocalBase* base) noexcept {
-    assert(base != nullptr);
-    if constexpr (std::is_same_v<T, LazyLocalBase>) {
-        return base;
+  assert(base != nullptr);
+  if constexpr (std::is_same_v<T, LazyLocalBase>) {
+    return base;
+  } else {
+    if (T::classof(base)) {
+      return static_cast<T*>(base);
     } else {
-        if (T::classof(base)) {
-            return static_cast<T*>(base);
-        } else {
-            return nullptr;
-        }
+      return nullptr;
     }
+  }
 }
 template <typename T>
 T* dynamicCast(LazyLocalBase* base) noexcept {
-    assert(base != nullptr);
-    if constexpr (std::is_same_v<T, LazyLocalBase>) {
-        return base;
+  assert(base != nullptr);
+  if constexpr (std::is_same_v<T, LazyLocalBase>) {
+    return base;
+  } else {
+    if (T::classof(base)) {
+      return static_cast<T*>(base);
     } else {
-        if (T::classof(base)) {
-            return static_cast<T*>(base);
-        } else {
-            return nullptr;
-        }
+      return nullptr;
     }
+  }
 }
 // namespace async_simple::coro
 }  // namespace async_simple::coro

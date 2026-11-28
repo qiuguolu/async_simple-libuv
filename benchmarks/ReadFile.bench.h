@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 #include <benchmark/benchmark.h>
-void Uthread_read_diff_size_bench(benchmark::State &state);
-void Uthread_same_read_bench(benchmark::State &state);
-void Lazy_read_diff_size_bench(benchmark::State &state);
-void Lazy_same_read_bench(benchmark::State &state);
+void Uthread_read_diff_size_bench(benchmark::State& state);
+void Uthread_same_read_bench(benchmark::State& state);
+void Lazy_read_diff_size_bench(benchmark::State& state);
+void Lazy_same_read_bench(benchmark::State& state);
