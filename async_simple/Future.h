@@ -19,6 +19,7 @@
 #ifndef ASYNC_SIMPLE_USE_MODULES
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <type_traits>
 
 #include "async_simple/Executor.h"
@@ -32,6 +33,79 @@ namespace async_simple {
 
 template <typename T>
 class Promise;
+
+namespace detail {
+
+// Adapted from folly/futures/Future-inl.h, CoreCallbackState.
+// Copyright (c) Meta Platforms, Inc. and affiliates. Apache-2.0.
+// Guarantees that the stored functor is destructed before the stored promise
+// may be fulfilled. Assumes the stored functor to be noexcept-destructible.
+// async_simple adaptation: optional stores the functor/Promise instead of
+// Folly's union/stolen Core pointer; Promise::setValue is its setTry
+// equivalent.
+template <typename T, typename F>
+class CoreCallbackState {
+  using DF = std::decay_t<F>;
+
+ public:
+  CoreCallbackState(Promise<T>&& promise, F&& func)
+      : func_(std::in_place, static_cast<F&&>(func)), promise_(std::in_place, std::move(promise)) {
+    assert(before_barrier());
+  }
+
+  CoreCallbackState(CoreCallbackState&& that) : func_(std::move(that.func_)), promise_(std::move(that.promise_)) {
+    that.func_.reset();
+    that.promise_.reset();
+  }
+  CoreCallbackState& operator=(CoreCallbackState&&) = delete;
+
+  ~CoreCallbackState() {
+    if (before_barrier()) {
+      stealPromise();
+    }
+  }
+
+  template <typename... Args>
+  auto invoke(Args&&... args) {
+    assert(before_barrier());
+    return static_cast<F&&>(*func_)(static_cast<Args&&>(args)...);
+  }
+
+  template <typename... Args>
+  auto tryInvoke(Args&&... args) {
+    return makeTryCall([&]() { return invoke(static_cast<Args&&>(args)...); });
+  }
+
+  void setTry(Try<T>&& value) { stealPromise().setValue(std::move(value)); }
+  void setException(std::exception_ptr error) { setTry(Try<T>(std::move(error))); }
+
+  Promise<T> stealPromise() noexcept {
+    assert(before_barrier());
+    func_.reset();
+    auto promise = std::move(*promise_);
+    promise_.reset();
+    return promise;
+  }
+
+ private:
+  bool before_barrier() const noexcept { return promise_.has_value(); }
+  std::optional<DF> func_;
+  std::optional<Promise<T>> promise_;
+};
+
+template <typename T, typename F>
+auto makeCoreCallbackState(Promise<T>&& promise, F&& func) {
+  return CoreCallbackState<T, F>(std::move(promise), static_cast<F&&>(func));
+}
+
+// Match Folly's function-reference overload: the stored object is a pointer,
+// so its invocation type must not remain a function reference.
+template <typename T, typename R, typename... Args>
+auto makeCoreCallbackState(Promise<T>&& promise, R (&func)(Args...)) {
+  return CoreCallbackState<T, R (*)(Args...)>(std::move(promise), &func);
+}
+
+}  // namespace detail
 
 // The well-known Future/Promise pairs mimic a producer/consumer pair.
 // The Future stands for the consumer-side.
@@ -86,7 +160,10 @@ class Future {
 
   Future& operator=(Future&& other) {
     if (this != &other) {
-      std::swap(_sharedState, other._sharedState);
+      // Release overwritten state now, rather than parking its binding
+      // in a moved-from Future until that unrelated object is destroyed.
+      Future previous(std::move(*this));
+      _sharedState = std::exchange(other._sharedState, nullptr);
       _localState = std::move(other._localState);
     }
     return *this;
@@ -155,18 +232,23 @@ class Future {
   void wait() {
     logicAssert(valid(), "Future is broken");
 
-    if (hasResult()) {
-      return;
+    // wait in the same executor may cause deadlock
+    const bool ready = hasResult();
+    if (!ready) {
+      assert(!currentThreadInExecutor());
     }
 
-    // wait in the same executor may cause deadlock
-    assert(!currentThreadInExecutor());
+    // Folly's waitImpl first rebinds to InlineExecutor, including ready
+    // Futures. nullptr is async_simple's inline binding: waiting consumes
+    // the old scheduling relationship instead of pinning that executor.
+    setExecutor(nullptr);
+    if (ready) {
+      return;
+    }
 
     // The state is a shared state
     Promise<T> promise;
     auto future = promise.getFuture();
-
-    _sharedState->setExecutor(nullptr);  // following continuation is simple, execute inplace
     std::mutex mtx;
     std::condition_variable cv;
     std::atomic<bool> done{false};
@@ -185,8 +267,8 @@ class Future {
   // Set the executor for the future. This only works for rvalue.
   // So the original future shouldn't be accessed after setting
   // an executor. The user should use the returned future instead.
-  Future<T> via(Executor* executor) && {
-    setExecutor(executor);
+  Future<T> via(Executor::KeepAlive<> executor) && {
+    setExecutor(std::move(executor));
     Future<T> ret(std::move(*this));
     return ret;
   }
@@ -204,12 +286,13 @@ class Future {
   // called.
   template <typename F, typename R = ValueCallableResult<T, F>>
   Future<typename R::ReturnsFuture::Inner> thenValue(F&& f) && {
+    using Callable = std::conditional_t<std::is_function_v<std::remove_reference_t<F>>, std::decay_t<F>, F>;
     auto lambda = [func = std::forward<F>(f)](Try<T>&& t) mutable {
       if constexpr (std::is_void_v<T>) {
         t.value();
-        return std::forward<F>(func)();
+        return static_cast<Callable&&>(func)();
       } else {
-        return std::forward<F>(func)(std::move(t).value());
+        return static_cast<Callable&&>(func)(std::move(t).value());
       };
     };
     using Func = decltype(lambda);
@@ -229,15 +312,15 @@ class Future {
   // This section is public because they may invoked by other type of Future.
   // They are not suppose to be public.
   // FIXME: mark the section as private.
-  void setExecutor(Executor* ex) {
+  void setExecutor(Executor::KeepAlive<> ex) {
     if (_sharedState) {
-      _sharedState->setExecutor(ex);
+      _sharedState->setExecutor(std::move(ex));
     } else {
-      _localState.setExecutor(ex);
+      _localState.setExecutor(std::move(ex));
     }
   }
 
-  Executor* getExecutor() {
+  Executor* getExecutor() const {
     if (_sharedState) {
       return _sharedState->getExecutor();
     } else {
@@ -245,13 +328,35 @@ class Future {
     }
   }
 
+  Executor::KeepAlive<> getExecutorKeepAlive() const {
+    return _sharedState ? _sharedState->getExecutorKeepAlive() : _localState.getExecutorKeepAlive();
+  }
+
   template <typename F>
   void setContinuation(F&& func) {
     assert(valid());
+    if (!_sharedState && _localState.getExecutor()) {
+      promoteLocalState();
+    }
     if (_sharedState) {
       _sharedState->setContinuation(std::forward<F>(func));
     } else {
       _localState.setContinuation(std::forward<F>(func));
+    }
+  }
+
+  template <typename F>
+  void setContinuationWithExecutor(F&& func) {
+    assert(valid());
+    if (!_sharedState && _localState.getExecutor()) {
+      promoteLocalState();
+    }
+    if (_sharedState) {
+      _sharedState->setContinuationWithExecutor(std::forward<F>(func));
+    } else {
+      // Detach inline storage before user code can destroy this Future.
+      auto value = std::move(_localState.getTry());
+      std::forward<F>(func)(Executor::KeepAlive<>{}, std::move(value));
     }
   }
 
@@ -267,6 +372,16 @@ class Future {
   bool TEST_hasLocalState() const { return _localState.hasResult(); }
 
  private:
+  void promoteLocalState() {
+    // A bound ready Future must use the same scheduling/error path as a
+    // pending Future, including when its weak executor has expired.
+    Promise<T> promise;
+    auto shared = promise.getFuture();
+    shared.setExecutor(_localState.getExecutorKeepAlive());
+    promise.setValue(std::move(_localState.getTry()));
+    *this = std::move(shared);
+  }
+
   template <typename Clazz>
   static decltype(auto) getTry(Clazz& self) {
     logicAssert(self.valid(), "Future is broken");
@@ -283,42 +398,69 @@ class Future {
   Future<typename R::ReturnsFuture::Inner> thenImpl(F&& func) {
     logicAssert(valid(), "Future is broken");
     using T2 = typename R::ReturnsFuture::Inner;
+    using Callable = std::conditional_t<std::is_function_v<std::remove_reference_t<F>>, std::decay_t<F>, F>;
+
+    if (!_sharedState && _localState.getExecutor()) {
+      promoteLocalState();
+    }
 
     if (!_sharedState) {
+      // Inline storage cannot be kept alive with a Core reference. Move
+      // the result out before invoking a callback that may destroy us.
+      auto executor = _localState.getExecutorKeepAlive();
+      auto value = std::move(_localState.getTry());
+      // Consume the caller's temporary functor too, so its captures do
+      // not survive until the end of an entire chained full-expression.
+      std::optional<std::decay_t<F>> function(std::in_place, std::forward<F>(func));
       if constexpr (R::ReturnsFuture::value) {
         try {
-          auto newFuture = std::forward<F>(func)(std::move(_localState.getTry()));
+          auto newFuture = static_cast<Callable&&>(*function)(std::move(value));
+          function.reset();
           if (!newFuture.getExecutor()) {
-            newFuture.setExecutor(_localState.getExecutor());
+            newFuture.setExecutor(executor.copy());
           }
           return newFuture;
         } catch (...) {
-          return Future<T2>(Try<T2>(std::current_exception()));
+          function.reset();
+          Future<T2> failed{Try<T2>(std::current_exception())};
+          failed.setExecutor(std::move(executor));
+          return failed;
         }
       } else {
-        Future<T2> newFuture(makeTryCall(std::forward<F>(func), std::move(_localState.getTry())));
-        newFuture.setExecutor(_localState.getExecutor());
+        auto result = makeTryCall(static_cast<Callable&&>(*function), std::move(value));
+        function.reset();
+        Future<T2> newFuture(std::move(result));
+        newFuture.setExecutor(std::move(executor));
         return newFuture;
       }
     }
 
     Promise<T2> promise;
     auto newFuture = promise.getFuture();
-    newFuture.setExecutor(_sharedState->getExecutor());
-    _sharedState->setContinuation([p = std::move(promise), f = std::forward<F>(func)](Try<T>&& t) mutable {
+    newFuture.setExecutor(_sharedState->getExecutorKeepAlive());
+    _sharedState->setContinuationWithExecutor([state = detail::makeCoreCallbackState(std::move(promise), std::forward<F>(func))](
+                                                  Executor::KeepAlive<>&& executor, Try<T>&& t) mutable {
       if (!R::isTry && t.hasError()) {
-        p.setException(t.getException());
+        state.setException(t.getException());
       } else {
         if constexpr (R::ReturnsFuture::value) {
-          try {
-            auto f2 = f(std::move(t));
-            f2.setContinuation([pm = std::move(p)](Try<T2>&& t2) mutable { pm.setValue(std::move(t2)); });
-          } catch (...) {
-            p.setException(std::current_exception());
+          auto nested = state.tryInvoke(std::move(t));
+          if (nested.hasError()) {
+            state.setException(nested.getException());
+          } else {
+            auto statePromise = state.stealPromise();
+            auto f2 = std::move(nested).value();
+            // Unlike Folly's distinct Future/SemiFuture API,
+            // async_simple accepts unbound returned Futures.
+            if (!f2.getExecutor()) {
+              f2.setExecutor(executor.copy());
+            }
+            f2.setContinuationWithExecutor(
+                [pm = std::move(statePromise)](Executor::KeepAlive<>&&, Try<T2>&& t2) mutable { pm.setValue(std::move(t2)); });
           }
         } else {
-          p.setValue(makeTryCall(std::forward<F>(f),
-                                 std::move(t)));  // Try<Unit>
+          auto result = state.tryInvoke(std::move(t));
+          state.setTry(std::move(result));
         }
       }
     });

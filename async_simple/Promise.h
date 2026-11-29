@@ -39,7 +39,11 @@ template <typename T>
 class Promise {
  public:
   using value_type = std::conditional_t<std::is_void_v<T>, Unit, T>;
-  Promise() : _sharedState(new FutureState<value_type>()), _hasFuture(false) { _sharedState->attachPromise(); }
+  Promise() : _sharedState(new FutureState<value_type>()), _hasFuture(false) {
+    if (_sharedState) {
+      _sharedState->attachPromise();
+    }
+  }
   ~Promise() {
     if (_sharedState) {
       _sharedState->detachPromise();
@@ -49,16 +53,17 @@ class Promise {
   Promise(const Promise& other) {
     _sharedState = other._sharedState;
     _hasFuture = other._hasFuture;
-    _sharedState->attachPromise();
+    if (_sharedState) {
+      _sharedState->attachPromise();
+    }
   }
   Promise& operator=(const Promise& other) {
     if (this == &other) {
       return *this;
     }
-    this->~Promise();
-    _sharedState = other._sharedState;
-    _hasFuture = other._hasFuture;
-    _sharedState->attachPromise();
+    Promise replacement(other);
+    std::swap(_sharedState, replacement._sharedState);
+    std::swap(_hasFuture, replacement._hasFuture);
     return *this;
   }
 
@@ -67,8 +72,11 @@ class Promise {
     other._hasFuture = false;
   }
   Promise& operator=(Promise<T>&& other) {
-    std::swap(_sharedState, other._sharedState);
-    std::swap(_hasFuture, other._hasFuture);
+    if (this != &other) {
+      Promise replacement(std::move(other));
+      std::swap(_sharedState, replacement._sharedState);
+      std::swap(_hasFuture, replacement._hasFuture);
+    }
     return *this;
   }
 

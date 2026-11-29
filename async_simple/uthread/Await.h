@@ -43,10 +43,10 @@ template <class T>
 T await(Future<T>&& fut) {
   logicAssert(fut.valid(), "Future is broken");
   if (fut.hasResult()) {
-    return fut.value();
+    return std::move(fut).value();
   }
-  auto executor = fut.getExecutor();
-  logicAssert(executor, "Future not has Executor");
+  auto executor = fut.getExecutorKeepAlive();
+  logicAssert(static_cast<bool>(executor), "Future not has Executor");
   logicAssert(executor->currentThreadInExecutor(), "await invoked not in Executor");
   Promise<T> p;
   auto f = p.getFuture().via(executor);
@@ -60,7 +60,7 @@ T await(Future<T>&& fut) {
     uthread::internal::thread_impl::switch_out(ctx);
     assert(f.hasResult());
   } while (!f.hasResult());
-  return f.value();
+  return std::move(f).value();
 }
 
 // This await interface focus on await function of an object.
@@ -80,7 +80,7 @@ T await(Future<T>&& fut) {
 //  await(ex, lambda, Ts&&...);
 // ```
 template <class Fn, class... Args>
-decltype(auto) await(Executor* ex, Fn&& fn, Args&&... args)
+decltype(auto) await(Executor::KeepAlive<> ex, Fn&& fn, Args&&... args)
   requires std::is_invocable_v<Fn&&, Args&&...>
 {
   using ValueType = typename std::invoke_result_t<Fn&&, Args&&...>::ValueType;
@@ -110,7 +110,7 @@ decltype(auto) await(Executor* ex, Fn&& fn, Args&&... args)
 //  await<T>(ex, lambda);
 // ```
 template <class T, class Fn>
-T await(Executor* ex, Fn&& fn) {
+T await(Executor::KeepAlive<> ex, Fn&& fn) {
   static_assert(std::is_invocable<decltype(fn), Promise<T>>::value, "Callable of await is not support, eg: Callable(Promise<T>)");
   Promise<T> p;
   auto f = p.getFuture().via(ex);

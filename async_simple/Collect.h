@@ -76,6 +76,21 @@ inline Future<std::vector<Try<typename std::iterator_traits<Iterator>::value_typ
     ~Context() { p.setValue(std::move(results)); }
     std::vector<Try<T>> results;
     Promise<std::vector<Try<T>>> p;
+    std::exception_ptr broken = std::make_exception_ptr(std::runtime_error("Promise is broken"));
+  };
+
+  // A rejected weak-executor submission destroys its callback without
+  // invoking it. Represent that input as an error instead of returning an
+  // empty Try merely because the last callback capture was destroyed.
+  struct InputCompletion {
+    std::shared_ptr<Context> context;
+    size_t index;
+    bool completed = false;
+    ~InputCompletion() {
+      if (!completed) {
+        context->results[index] = Try<T>(context->broken);
+      }
+    }
   };
 
   auto ctx = std::make_shared<Context>(n, std::move(promise));
@@ -83,7 +98,13 @@ inline Future<std::vector<Try<typename std::iterator_traits<Iterator>::value_typ
     if (begin->hasResult()) {
       ctx->results[i] = std::move(begin->result());
     } else {
-      begin->setContinuation([ctx, i](Try<T>&& t) mutable { ctx->results[i] = std::move(t); });
+      auto completion = std::make_shared<InputCompletion>();
+      completion->context = ctx;
+      completion->index = i;
+      begin->setContinuation([completion](Try<T>&& t) mutable {
+        completion->context->results[completion->index] = std::move(t);
+        completion->completed = true;
+      });
     }
   }
   return future;

@@ -27,6 +27,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(async_simple_header_only INTERFACE)
 target_compile_features(async_simple_header_only INTERFACE cxx_std_20)
+target_compile_options(async_simple_header_only INTERFACE
+        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:Clang,AppleClang>,$<VERSION_GREATER_EQUAL:$<CXX_COMPILER_VERSION>,20>>:-fno-coro-aligned-allocation>")
 target_include_directories(async_simple_header_only INTERFACE
         $<BUILD_INTERFACE:${async_simple_SOURCE_DIR}>
         $<INSTALL_INTERFACE:include>
@@ -42,6 +44,13 @@ find_package(Aio QUIET)
 option(ASYNC_SIMPLE_ENABLE_TESTS "Build the tests" ON)
 option(ASYNC_SIMPLE_ENABLE_BENCHMARKS "Build benchmarks when Benchmark is available" OFF)
 option(ASYNC_SIMPLE_DISABLE_AIO "Don't build SimpleIOExecutor with AIO" OFF)
+option(ASYNC_SIMPLE_ENABLE_LIBUV "Build the libuv executor" OFF)
+option(ASYNC_SIMPLE_BUILD_UV_DEMO "Build the libuv executor example" ON)
+set(ASYNC_SIMPLE_LIBUV_SOURCE_DIR "" CACHE PATH "Optional local libuv source tree")
+
+if(ASYNC_SIMPLE_ENABLE_LIBUV)
+    find_package(Libuv REQUIRED)
+endif()
 
 if (ASYNC_SIMPLE_ENABLE_BENCHMARKS)
     find_package(Benchmark)
@@ -110,7 +119,7 @@ endif()
 
 set(IS_ACC OFF CACHE INTERNAL "Whether the current compiler is ACC")
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
-try_compile(IS_ACC ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/cmake/IsACC.cpp)
+try_compile(IS_ACC ${CMAKE_CURRENT_BINARY_DIR}/cmake/IsACC ${PROJECT_SOURCE_DIR}/cmake/IsACC.cpp)
 if (${IS_ACC})
     message("-- Using ACC")
     # It is super rare that the destructor of an exception can be throwable.
@@ -131,7 +140,7 @@ set(HEADERS_PATH
     ${GMOCK_INCLUDE_DIR}
     ${AIO_INCLUDE_DIR}
     )
-include_directories(${HEADERS_PATH})
+include_directories(SYSTEM ${HEADERS_PATH})
 set(testdeplibs)
 list(APPEND testdeplibs ${GTEST_LIBRARIES})
 list(APPEND testdeplibs ${GMOCK_LIBRARIES})
@@ -242,6 +251,15 @@ if(${ASYNC_SIMPLE_BUILD_MODULES})
 endif()
 
 add_subdirectory(async_simple)
+
+if(ASYNC_SIMPLE_ENABLE_LIBUV AND ASYNC_SIMPLE_BUILD_UV_DEMO)
+    add_executable(UvExecutorDemo demo_example/UvExecutorDemo.cpp)
+    target_link_libraries(UvExecutorDemo async_simple_uv_executor)
+    if(ASYNC_SIMPLE_ENABLE_TESTS)
+        add_test(NAME run_uv_executor_demo COMMAND UvExecutorDemo)
+        set_tests_properties(run_uv_executor_demo PROPERTIES TIMEOUT 30)
+    endif()
+endif()
 
 option(ASYNC_SIMPLE_BUILD_DEMO_EXAMPLE "Build the demo example" ON)
 if (ASYNC_SIMPLE_BUILD_DEMO_EXAMPLE)

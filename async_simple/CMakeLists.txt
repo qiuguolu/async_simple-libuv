@@ -11,6 +11,7 @@ if(${UTHREAD})
 endif()
 
 file(GLOB headers "*.h")
+file(GLOB detail_headers "detail/*.h")
 file(GLOB coro_header "coro/*.h")
 file(GLOB executors_header "executors/*.h")
 file(GLOB experimental_header "experimental/*.h")
@@ -76,11 +77,20 @@ endif()
 
 install(TARGETS async_simple_header_only EXPORT async_simple_targets)
 
+if(ASYNC_SIMPLE_ENABLE_LIBUV)
+  add_library(async_simple_uv_executor STATIC executors/UvExecutor.cpp)
+  add_library(async_simple::uv_executor ALIAS async_simple_uv_executor)
+  set_target_properties(async_simple_uv_executor PROPERTIES EXPORT_NAME uv_executor)
+  target_link_libraries(async_simple_uv_executor PUBLIC async_simple_header_only Libuv::Libuv)
+  install(TARGETS async_simple_uv_executor EXPORT async_simple_targets DESTINATION lib/)
+endif()
+
 set_target_properties(async_simple PROPERTIES 
                                    VERSION ${PROJECT_VERSION}
                                    SOVERSION ${PROJECT_VERSION_MAJOR})
 
 install(FILES ${headers} DESTINATION include/async_simple)
+install(FILES ${detail_headers} DESTINATION include/async_simple/detail)
 install(FILES ${coro_header} DESTINATION include/async_simple/coro)
 install(FILES ${executors_header} DESTINATION include/async_simple/executors)
 install(FILES ${experimental_header} DESTINATION include/async_simple/experimental)
@@ -95,10 +105,18 @@ install(EXPORT async_simple_targets
         NAMESPACE async_simple::
         DESTINATION share/async_simple)
 
+set(async_simple_libuv_dependency "")
+if(ASYNC_SIMPLE_ENABLE_LIBUV)
+  set(async_simple_libuv_dependency
+"list(APPEND CMAKE_MODULE_PATH \"\${CMAKE_CURRENT_LIST_DIR}\")\nfind_dependency(Libuv)\nlist(POP_BACK CMAKE_MODULE_PATH)\n")
+  install(FILES ${PROJECT_SOURCE_DIR}/cmake/FindLibuv.cmake DESTINATION share/async_simple)
+endif()
+
 # Generate the config file in the current binary dir (this ensures it's not placed directly in source)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/async_simple-config.cmake"
 "include(CMakeFindDependencyMacro)\n"
 "find_package(Threads REQUIRED)\n"
+"${async_simple_libuv_dependency}"
 "include(\"\${CMAKE_CURRENT_LIST_DIR}/async_simple-targets.cmake\")\n"
 )
 

@@ -35,60 +35,84 @@ namespace coro::detail {
 template <typename T>
 struct FutureAwaiter {
   Future<T> future_;
+  Slot* cancellationSlot_ = nullptr;
   bool await_ready() { return future_.hasResult(); }
 
+  struct ResumeState {
+    std::atomic<bool> pending{true};
+    Executor::KeepAlive<> executor;
+    Executor::Context context;
+
+    ResumeState(Executor::KeepAlive<> ex, Executor::Context ctx) : executor(std::move(ex)), context(ctx) {}
+
+    // Only the atomic winner may call this. Losing callbacks can outlive
+    // both the awaiting frame and the executor: their state no longer
+    // contains a strong reference and they never dereference either one.
+    void resume(std::coroutine_handle<> continuation) {
+      auto owner = std::move(executor);
+      if (owner) {
+        // The local owner protects checkin itself (including an inline
+        // implementation); the queued owner protects later resumption.
+        owner->checkin(
+            [continuation, lifetime = owner.copy()]() mutable {
+              (void)lifetime;
+              continuation.resume();
+            },
+            context);
+      } else {
+        continuation.resume();
+      }
+    }
+  };
+
   template <typename PromiseType>
-  bool await_suspend_cancellable(CoroHandle<PromiseType> continuation, Executor* ex, Executor::Context ctx, Slot* cancellationSlot) {
+  bool await_suspend_cancellable(CoroHandle<PromiseType> continuation, Executor::KeepAlive<> ex, Executor::Context ctx,
+                                 Slot* cancellationSlot) {
+    cancellationSlot_ = cancellationSlot;
     auto future = std::make_unique<Future<T>>(std::move(future_));
     future_ = makeReadyFuture<T>(
         std::make_exception_ptr(async_simple::SignalException(SignalType::Terminate, "FutureAwaiter is cancelled by signal")));
     // Add thread fence, make sure future_ has being assigned before
     // continuation or cancellation in arm.
     std::atomic_thread_fence(std::memory_order_acq_rel);
-    auto state = std::make_shared<std::atomic<bool>>(true);
-    if (!signalHelper{Terminate}.tryEmplace(cancellationSlot, [continuation, ex, ctx, state](auto&&...) mutable {
-          if (!state->exchange(false)) {
+    auto state = std::make_shared<ResumeState>(std::move(ex), ctx);
+    if (!signalHelper{Terminate}.tryEmplace(cancellationSlot, [continuation, state](auto&&...) mutable {
+          if (!state->pending.exchange(false)) {
             return;
           }
-          if (ex != nullptr) {
-            ex->checkin(continuation, ctx);
-          } else {
-            continuation.resume();
-          }
+          state->resume(continuation);
         })) {
       return false;
     }
     auto future_ptr = future.get();
-    future_ptr->setContinuation(
-        [this, continuation, ex, ctx, state = std::move(state), future = std::move(future)](auto&&...) mutable {
-          if (!state->exchange(false)) {
-            return;
-          }
-          this->future_ = std::move(*future);
-          if (ex != nullptr) {
-            ex->checkin(continuation, ctx);
-          } else {
-            continuation.resume();
-          }
-        });
+    future_ptr->setContinuation([this, continuation, state = std::move(state), future = std::move(future)](auto&&...) mutable {
+      // Cancellation may already have destroyed *this. The losing
+      // late callback must touch neither the awaiter nor its frame,
+      // and must not retain the executor after cancellation won.
+      if (!state->pending.exchange(false)) {
+        return;
+      }
+      this->future_ = std::move(*future);
+      state->resume(continuation);
+    });
     return true;
   }
 
   template <typename PromiseType>
   bool await_suspend(CoroHandle<PromiseType> continuation) {
     static_assert(std::is_base_of_v<LazyPromiseBase, PromiseType>, "FutureAwaiter is only allowed to be called by Lazy");
-    Executor* ex = continuation.promise()._executor;
+    auto ex = continuation.promise()._executor.copy();
     Executor::Context ctx = Executor::NULLCTX;
-    if (ex != nullptr) {
+    if (ex) {
       ctx = ex->checkout();
     }
     if (continuation.promise()._lazy_local) {
       if (auto cancellationSlot = continuation.promise()._lazy_local->getSlot()) {
-        return await_suspend_cancellable(continuation, ex, ctx, cancellationSlot);
+        return await_suspend_cancellable(continuation, std::move(ex), ctx, cancellationSlot);
       }
     }
-    future_.setContinuation([continuation, ex, ctx](Try<T>&& t) mutable {
-      if (ex != nullptr) {
+    future_.setContinuation([continuation, ex = std::move(ex), ctx](Try<T>&& t) mutable {
+      if (ex) {
         ex->checkin(continuation, ctx);
       } else {
         continuation.resume();
@@ -97,6 +121,12 @@ struct FutureAwaiter {
     return true;
   }
   auto await_resume() {
+    // Signal owns handler nodes beyond Slot destruction. On ordinary
+    // completion remove our unused cancellation handler now, otherwise a
+    // still-live Signal would retain its executor indefinitely.
+    if (auto* slot = std::exchange(cancellationSlot_, nullptr)) {
+      slot->clear(Terminate);
+    }
     if constexpr (std::is_same_v<T, void>) {
       // Inspect the result even for void: the cancellation path replaces
       // future_ with a ready future carrying SignalException. Skipping

@@ -276,3 +276,7 @@ ninja
 # 许可证
 
 async\_simple遵循Apache License (Version 2.0)开源许可证。async\_simple包含的部分第三方组件可能遵循其它开源许可证。相关详细信息可以查看NOTICE文件。
+
+## libuv 执行器与 KeepAlive
+
+可选的 `async_simple::executors::UvExecutor` 独占一个线程和一个 libuv loop，支持 Future、协程、timer 及原生 TCP/UDP handle。使用 `-DASYNC_SIMPLE_ENABLE_LIBUV=ON` 开启，链接 `async_simple::uv_executor`。KeepAlive 已接入 Future 和协程生命周期。通过 `UvExecutor::create()`、或 `create(options)` 创建，成功返回已就绪的 `std::shared_ptr<UvExecutor>`，创建或初始化失败返回 `nullptr`。构建、测试、退出规则及 Folly 来源记录见 [UvExecutor 与 KeepAlive](docs/UvExecutor.md)。

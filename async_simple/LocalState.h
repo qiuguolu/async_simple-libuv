@@ -40,19 +40,30 @@ class LocalState {
 
  public:
   LocalState() : _executor(nullptr) {}
-  LocalState(T&& v) : _try_value(std::forward<T>(v)), _executor(nullptr) {}
-  LocalState(Try<T>&& t) : _try_value(std::move(t)), _executor(nullptr) {}
+  LocalState(T&& v) : _executor(nullptr), _try_value(std::forward<T>(v)) {}
+  LocalState(Try<T>&& t) : _executor(nullptr), _try_value(std::move(t)) {}
 
   ~LocalState() {}
 
   LocalState(const LocalState&) = delete;
   LocalState& operator=(const LocalState&) = delete;
 
-  LocalState(LocalState&& other) : _try_value(std::move(other._try_value)), _executor(std::exchange(other._executor, nullptr)) {}
+  LocalState(LocalState&& other) : _executor(nullptr), _try_value(std::move(other._try_value)) {
+    _executor = std::move(other._executor);
+    other._try_value = Try<T>{};
+  }
   LocalState& operator=(LocalState&& other) {
     if (this != &other) {
-      std::swap(_try_value, other._try_value);
-      std::swap(_executor, other._executor);
+      // Keep the previous binding alive while destroying its result.
+      auto previousExecutor = std::move(_executor);
+      try {
+        _try_value = std::move(other._try_value);
+      } catch (...) {
+        _executor = std::move(previousExecutor);
+        throw;
+      }
+      _executor = std::move(other._executor);
+      other._try_value = Try<T>{};
     }
     return *this;
   }
@@ -64,9 +75,10 @@ class LocalState {
   Try<T>& getTry() noexcept { return _try_value; }
   const Try<T>& getTry() const noexcept { return _try_value; }
 
-  void setExecutor(Executor* ex) { _executor = ex; }
+  void setExecutor(Executor::KeepAlive<> ex) { _executor = std::move(ex); }
 
-  Executor* getExecutor() { return _executor; }
+  Executor* getExecutor() const { return _executor.get(); }
+  Executor::KeepAlive<> getExecutorKeepAlive() const { return _executor.copy(); }
 
   bool currentThreadInExecutor() const {
     if (!_executor) {
@@ -78,12 +90,15 @@ class LocalState {
   template <typename F>
   void setContinuation(F&& f) {
     assert(_try_value.available());
-    std::forward<F>(f)(std::move(_try_value));
+    // The callback is allowed to destroy its owning Future/LocalState.
+    auto executor = _executor.copy();
+    auto value = std::move(_try_value);
+    std::forward<F>(f)(std::move(value));
   }
 
  private:
+  Executor::KeepAlive<> _executor;
   Try<T> _try_value;
-  Executor* _executor;
 };
 }  // namespace async_simple
 

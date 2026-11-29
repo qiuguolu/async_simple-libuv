@@ -33,15 +33,23 @@ namespace coro {
 //
 // e.g. co_await sleep(100s);
 
+namespace detail {
 template <typename Rep, typename Period>
-Lazy<void> sleep(Executor* ex, std::chrono::duration<Rep, Period> dur, uint64_t schedule_hint) {
+Lazy<void> sleepWithExecutor(Executor::KeepAlive<> ex, std::chrono::duration<Rep, Period> dur, uint64_t schedule_hint) {
   auto slot = co_await CurrentSlot{};
   co_await ex->after(std::chrono::duration_cast<Executor::Duration>(dur), schedule_hint, slot);
 }
+}  // namespace detail
 
 template <typename Rep, typename Period>
-Lazy<void> sleep(Executor* ex, std::chrono::duration<Rep, Period> dur) {
-  return sleep(ex, dur, static_cast<uint64_t>(async_simple::Executor::Priority::DEFAULT));
+Lazy<void> sleep(Executor::KeepAlive<> ex, std::chrono::duration<Rep, Period> dur, uint64_t schedule_hint) {
+  // Acquire at construction, rather than when the lazy body eventually runs.
+  return detail::sleepWithExecutor(ex.copy(), dur, schedule_hint);
+}
+
+template <typename Rep, typename Period>
+Lazy<void> sleep(Executor::KeepAlive<> ex, std::chrono::duration<Rep, Period> dur) {
+  return sleep(std::move(ex), dur, static_cast<uint64_t>(async_simple::Executor::Priority::DEFAULT));
 }
 
 template <typename Rep, typename Period>

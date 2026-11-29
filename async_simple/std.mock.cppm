@@ -1010,7 +1010,7 @@ using std::set_terminate;
 using std::terminate;
 using std::terminate_handler;
 using std::throw_with_nested;
-using std::uncaught_exception;
+// uncaught_exception was removed in C++20; expose its replacement below.
 using std::uncaught_exceptions;
 }  // namespace std
 

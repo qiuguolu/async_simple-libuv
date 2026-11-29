@@ -18,6 +18,7 @@
 
 #ifndef ASYNC_SIMPLE_USE_MODULES
 
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
@@ -90,6 +91,37 @@ struct CollectAnyVariadicPairAwaiter;
 
 namespace detail {
 
+template <typename Schedule>
+void scheduleLazyContinuation(CoroHandle<> handle, Schedule&& schedule, const char* failureMessage) {
+  // A scheduler may resume inline and throw afterwards. Once the callback
+  // wins, the awaiting frame may already be gone: never throw through its
+  // await_suspend again. A rejected queued callback must likewise stay inert.
+  auto state = std::make_shared<std::atomic<unsigned>>(0);
+  auto resume = [handle, state] {
+    unsigned pending = 0;
+    if (state->compare_exchange_strong(pending, 1)) {
+      handle.resume();
+    }
+  };
+  bool scheduled;
+  try {
+    scheduled = std::forward<Schedule>(schedule)(std::move(resume));
+  } catch (...) {
+    unsigned pending = 0;
+    if (!state->compare_exchange_strong(pending, 2)) {
+      return;
+    }
+    throw;
+  }
+  if (!scheduled) {
+    unsigned pending = 0;
+    if (!state->compare_exchange_strong(pending, 2)) {
+      return;
+    }
+    throw std::runtime_error(failureMessage);
+  }
+}
+
 class LazyPromiseBase : public PromiseAllocator<void, true> {
  public:
   // Resume the caller waiting to the current coroutine. Note that we need
@@ -108,22 +140,28 @@ class LazyPromiseBase : public PromiseAllocator<void, true> {
   };
 
   struct YieldAwaiter {
-    YieldAwaiter(Executor* executor, Slot* slot) : _executor(executor), _slot(slot) {}
+    YieldAwaiter(Executor::KeepAlive<> executor, Slot* slot) : _executor(std::move(executor)), _slot(slot) {}
     bool await_ready() const noexcept { return signalHelper{Terminate}.hasCanceled(_slot); }
     template <typename PromiseType>
     void await_suspend(std::coroutine_handle<PromiseType> handle) {
       static_assert(std::is_base_of<LazyPromiseBase, PromiseType>::value, "'co_await Yield' is only allowed to be called by Lazy");
 
-      logicAssert(_executor, "Yielding is only meaningful with an executor!");
+      logicAssert(static_cast<bool>(_executor), "Yielding is only meaningful with an executor!");
       // schedule_info is YIELD here, which avoid executor always
       // run handle immediately when other works are waiting, which may
       // cause deadlock.
-      _executor->schedule(std::move(handle), static_cast<uint64_t>(Executor::Priority::YIELD));
+      auto executor = _executor.copy();
+      scheduleLazyContinuation(
+          handle,
+          [&executor](Executor::Func resume) {
+            return executor->schedule(std::move(resume), static_cast<uint64_t>(Executor::Priority::YIELD));
+          },
+          "Yield scheduling failed");
     }
     void await_resume() const { signalHelper{Terminate}.checkHasCanceled(_slot, "async_simple::Yield/SpinLock is canceled!"); }
 
    private:
-    Executor* _executor;
+    Executor::KeepAlive<> _executor;
     Slot* _slot;
   };
 
@@ -136,10 +174,12 @@ class LazyPromiseBase : public PromiseAllocator<void, true> {
   template <typename Awaitable>
   decltype(auto) await_transform(Awaitable&& awaitable) {
     // See CoAwait.h for details.
-    return detail::coAwait(_executor, std::forward<Awaitable>(awaitable));
+    // Preserve the raw-pointer customization boundary for third-party
+    // awaitables. This frame owns the executor for the entire suspension.
+    return detail::coAwait(_executor.get(), std::forward<Awaitable>(awaitable));
   }
 
-  auto await_transform(CurrentExecutor) { return ReadyAwaiter<Executor*>(_executor); }
+  auto await_transform(CurrentExecutor) { return ReadyAwaiter<Executor*>(_executor.get()); }
 
   template <typename T>
   auto await_transform(CurrentLazyLocals<T>) {
@@ -155,12 +195,12 @@ class LazyPromiseBase : public PromiseAllocator<void, true> {
     return ReadyAwaiter<void>();
   }
 
-  auto await_transform(Yield) { return YieldAwaiter(_executor, _lazy_local ? _lazy_local->getSlot() : nullptr); }
+  auto await_transform(Yield) { return YieldAwaiter(_executor.copy(), _lazy_local ? _lazy_local->getSlot() : nullptr); }
 
   /// IMPORTANT: _continuation should be the first member due to the
   /// requirement of dbg script.
   std::coroutine_handle<> _continuation;
-  Executor* _executor;
+  Executor::KeepAlive<> _executor;
   LazyLocalBase* _lazy_local;
 };
 
@@ -330,8 +370,12 @@ class LazyBase {
       if constexpr (reschedule) {
         // executor schedule performed
         auto& pr = this->_handle.promise();
-        logicAssert(pr._executor, "RescheduleLazy need executor");
-        pr._executor->schedule(this->_handle);
+        logicAssert(static_cast<bool>(pr._executor), "RescheduleLazy need executor");
+        // schedule() may resume inline and destroy the child frame.
+        auto executor = pr._executor.copy();
+        scheduleLazyContinuation(
+            this->_handle, [&executor](Executor::Func resume) { return executor->schedule(std::move(resume)); },
+            "Lazy scheduling failed");
       } else {
         return this->_handle;
       }
@@ -339,8 +383,16 @@ class LazyBase {
   };
 
   struct TryAwaiter : public AwaiterBase {
-    TryAwaiter(Handle coro) : AwaiterBase(coro) {}
-    AS_INLINE Try<T> await_resume() noexcept { return AwaiterBase::awaitResumeTry(); };
+    TryAwaiter(Handle coro, Executor::KeepAlive<>* completionExecutor = nullptr)
+        : AwaiterBase(coro), _completionExecutor(completionExecutor) {}
+    AS_INLINE Try<T> await_resume() noexcept {
+      // A detached root needs the executor through its completion
+      // callback, after awaitResumeTry destroys the actual Lazy frame.
+      if (_completionExecutor) {
+        *_completionExecutor = this->_handle.promise()._executor.copy();
+      }
+      return AwaiterBase::awaitResumeTry();
+    };
 
     auto coAwait(Executor* ex) {
       if constexpr (reschedule) {
@@ -349,9 +401,11 @@ class LazyBase {
                     "DetachedCoroutine");
       }
       // derived lazy inherits executor
-      this->_handle.promise()._executor = ex;
+      this->_handle.promise()._executor = getKeepAliveToken(ex);
       return std::move(*this);
     }
+
+    Executor::KeepAlive<>* _completionExecutor;
   };
 
   struct ValueAwaiter : public AwaiterBase {
@@ -371,7 +425,8 @@ class LazyBase {
   LazyBase(const LazyBase&) = delete;
   LazyBase& operator=(const LazyBase&) = delete;
 
-  Executor* getExecutor() { return _coro.promise()._executor; }
+  Executor* getExecutor() { return _coro.promise()._executor.get(); }
+  Executor::KeepAlive<> getExecutorKeepAlive() { return _coro.promise()._executor.copy(); }
 
   template <typename F>
   void start(F&& callback)
@@ -384,7 +439,13 @@ class LazyBase {
     // callback should take a single Try<T> as parameter, return value will
     // be ignored. a detached coroutine will not suspend at initial/final
     // suspend point.
-    auto launchCoro = [](LazyBase lazy, std::decay_t<F> cb) -> detail::DetachedCoroutine { cb(co_await lazy.coAwaitTry()); };
+    auto launchCoro = [](LazyBase lazy, std::decay_t<F> cb) -> detail::DetachedCoroutine {
+      // The Lazy frame owns the executor while suspended. Transfer the
+      // final binding just before frame destruction, so Dispatch can
+      // release its original executor long before this root completes.
+      Executor::KeepAlive<> lifetime;
+      cb(co_await lazy.coAwaitTry(&lifetime));
+    };
     [[maybe_unused]] auto detached = launchCoro(std::move(*this), std::forward<F>(callback));
   }
 
@@ -392,7 +453,9 @@ class LazyBase {
 
   auto operator co_await() { return ValueAwaiter(std::exchange(_coro, nullptr)); }
 
-  auto coAwaitTry() { return TryAwaiter(std::exchange(_coro, nullptr)); }
+  auto coAwaitTry(Executor::KeepAlive<>* completionExecutor = nullptr) {
+    return TryAwaiter(std::exchange(_coro, nullptr), completionExecutor);
+  }
 
  protected:
   Handle _coro;
@@ -483,10 +546,12 @@ class LazyBase {
 //
 //  ```C++
 //      Try<int> res = co_await foo().coAwaitTry();
-//      if (res.hasError())
+//      if (res.hasError()) {
 //          std::cout << "Error happend.\n";
-//      else
+//      }
+//      else {
 //          std::cout << "We could get the value: " << res.value() << "\n";
+//      }
 // ```
 //
 // If any awaitable wants to derive the executor instance from its caller, it
@@ -542,22 +607,22 @@ class [[nodiscard]] CORO_ONLY_DESTROY_WHEN_DONE ELIDEABLE_AFTER_AWAIT Lazy : pub
   // Bind an executor to a Lazy, and convert it to RescheduleLazy.
   // You can only call via on rvalue, i.e. a Lazy is not accessible after
   // via() called.
-  RescheduleLazy<T> via(Executor* ex) && {
+  RescheduleLazy<T> via(Executor::KeepAlive<> ex) && {
     logicAssert(this->_coro.operator bool(),
                 "Lazy do not have a coroutine_handle "
                 "Maybe the allocation failed or you're using a used Lazy");
-    this->_coro.promise()._executor = ex;
+    this->_coro.promise()._executor = ex.copy();
     return RescheduleLazy<T>(std::exchange(this->_coro, nullptr));
   }
 
   // Bind an executor only. Don't re-schedule.
   //
   // This function is deprecated, please use start(cb,ex) instead of setEx.
-  [[deprecated]] Lazy<T> setEx(Executor* ex) && {
+  [[deprecated]] Lazy<T> setEx(Executor::KeepAlive<> ex) && {
     logicAssert(this->_coro.operator bool(),
                 "Lazy do not have a coroutine_handle "
                 "Maybe the allocation failed or you're using a used Lazy");
-    this->_coro.promise()._executor = ex;
+    this->_coro.promise()._executor = ex.copy();
     return Lazy<T>(std::exchange(this->_coro, nullptr));
   }
 
@@ -593,10 +658,10 @@ class [[nodiscard]] CORO_ONLY_DESTROY_WHEN_DONE ELIDEABLE_AFTER_AWAIT Lazy : pub
 
   // Bind an executor and start coroutine without scheduling immediately.
   template <typename F>
-  void directlyStart(F&& callback, Executor* executor)
+  void directlyStart(F&& callback, Executor::KeepAlive<> executor)
     requires(detail::isLazyCallback<T, F>)
   {
-    this->_coro.promise()._executor = executor;
+    this->_coro.promise()._executor = executor.copy();
     return start(std::forward<F>(callback));
   }
 
@@ -606,7 +671,7 @@ class [[nodiscard]] CORO_ONLY_DESTROY_WHEN_DONE ELIDEABLE_AFTER_AWAIT Lazy : pub
                 "Maybe the allocation failed or you're using a used Lazy");
 
     // derived lazy inherits executor
-    this->_coro.promise()._executor = ex;
+    this->_coro.promise()._executor = getKeepAliveToken(ex);
     return typename Base::ValueAwaiter(std::exchange(this->_coro, nullptr));
   }
 

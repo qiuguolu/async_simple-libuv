@@ -43,7 +43,7 @@ class ViaCoroutine {
  public:
   struct promise_type {
     struct FinalAwaiter;
-    promise_type(Executor* ex) : _ex(ex), _ctx(Executor::NULLCTX) {}
+    promise_type(Executor* ex) : _ex(getKeepAliveToken(ex)), _ctx(Executor::NULLCTX) {}
     ViaCoroutine get_return_object() noexcept;
     void return_void() noexcept {}
     void unhandled_exception() const noexcept { assert(false); }
@@ -59,10 +59,12 @@ class ViaCoroutine {
       auto await_suspend(std::coroutine_handle<PromiseType> h) noexcept {
         auto& pr = h.promise();
         // promise will remain valid across final_suspend point
-        if (pr._ex) {
-          pr._ex->checkin(pr._continuation, _ctx);
+        auto executor = pr._ex.copy();
+        auto continuation = pr._continuation;
+        if (executor) {
+          executor->checkin(continuation, _ctx);
         } else {
-          pr._continuation.resume();
+          continuation.resume();
         }
       }
       void await_resume() const noexcept {}
@@ -73,7 +75,7 @@ class ViaCoroutine {
     /// IMPORTANT: _continuation should be the first member due to the
     /// requirement of dbg script.
     std::coroutine_handle<> _continuation;
-    Executor* _ex;
+    Executor::KeepAlive<> _ex;
     Executor::Context _ctx;
   };
 
@@ -124,7 +126,7 @@ template <typename Awaiter>
 struct [[nodiscard]] ViaAsyncAwaiter {
   template <typename Awaitable>
   ViaAsyncAwaiter(Executor* ex, Awaitable&& awaitable)
-      : _ex(ex), _awaiter(detail::getAwaiter(std::forward<Awaitable>(awaitable))), _viaCoroutine(ViaCoroutine::create(ex)) {}
+      : _awaiter(detail::getAwaiter(std::forward<Awaitable>(awaitable))), _viaCoroutine(ViaCoroutine::create(ex)) {}
 
   using HandleType = std::coroutine_handle<>;
   using AwaitSuspendResultType = decltype(std::declval<Awaiter&>().await_suspend(std::declval<HandleType>()));
@@ -146,7 +148,6 @@ struct [[nodiscard]] ViaAsyncAwaiter {
 
   auto await_resume() { return _awaiter.await_resume(); }
 
-  Executor* _ex;
   Awaiter _awaiter;
   ViaCoroutine _viaCoroutine;
 };  // ViaAsyncAwaiter

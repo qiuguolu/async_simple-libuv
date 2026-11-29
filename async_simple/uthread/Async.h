@@ -54,18 +54,19 @@ enum class Launch {
 
 template <Launch policy, class F>
   requires(policy == Launch::Prompt)
-inline Uthread async(F&& f, Executor* ex) {
-  return Uthread(Attribute{ex}, std::forward<F>(f));
+inline Uthread async(F&& f, Executor::KeepAlive<> ex) {
+  return Uthread(Attribute{std::move(ex)}, std::forward<F>(f));
 }
 
 template <Launch policy, class F>
   requires(policy == Launch::Schedule)
-inline void async(F&& f, Executor* ex) {
-  if (!ex) AS_UNLIKELY {
-      return;
-    }
-  ex->schedule([f = std::move(f), ex]() {
-    Uthread uth(Attribute{ex}, std::move(f));
+inline void async(F&& f, Executor::KeepAlive<> ex) {
+  if (!ex) {
+    AS_UNLIKELY { return; }
+  }
+  auto* target = ex.get();
+  target->schedule([f = std::move(f), ex = std::move(ex)]() mutable {
+    Uthread uth(Attribute{std::move(ex)}, std::move(f));
     uth.detach();
   });
 }
@@ -73,20 +74,21 @@ inline void async(F&& f, Executor* ex) {
 // schedule async task, set a callback
 template <Launch policy, class F, class C>
   requires(policy == Launch::Schedule)
-inline void async(F&& f, C&& c, Executor* ex) {
-  if (!ex) AS_UNLIKELY {
-      return;
-    }
-  ex->schedule([f = std::move(f), c = std::move(c), ex]() {
-    Uthread uth(Attribute{ex}, std::move(f));
+inline void async(F&& f, C&& c, Executor::KeepAlive<> ex) {
+  if (!ex) {
+    AS_UNLIKELY { return; }
+  }
+  auto* target = ex.get();
+  target->schedule([f = std::move(f), c = std::move(c), ex = std::move(ex)]() mutable {
+    Uthread uth(Attribute{std::move(ex)}, std::move(f));
     uth.join(std::move(c));
   });
 }
 
 template <Launch policy, class F>
   requires(policy == Launch::Current)
-inline void async(F&& f, Executor* ex) {
-  Uthread uth(Attribute{ex}, std::forward<F>(f));
+inline void async(F&& f, Executor::KeepAlive<> ex) {
+  Uthread uth(Attribute{std::move(ex)}, std::forward<F>(f));
   uth.detach();
 }
 
@@ -104,12 +106,13 @@ inline Future<R> async(Launch policy, Attribute attr, F&& f, Args&&... args) {
     if (ex) {
       p.forceSched().checkout();
     }
-    if constexpr (std::is_void_v<R>) {
-      std::apply(f, std::move(args));
-      p.setValue();
-    } else {
-      p.setValue(std::apply(f, std::move(args)));
-    }
+    // Complete the returned Future with the business exception rather than
+    // letting thread_context's separate completion Promise hide it.
+    // Keep fulfillment outside makeTryCall: scheduling may throw after the
+    // Promise already has its result, and must not trigger a second setValue.
+    using Callable = std::conditional_t<std::is_function_v<std::remove_reference_t<F>>, std::decay_t<F>, F>;
+    auto result = makeTryCall([&]() -> R { return std::apply(static_cast<Callable&&>(f), std::move(args)); });
+    p.setValue(std::move(result));
   };
   if (policy == Launch::Schedule) {
     attr.ex->schedule([fn = std::move(proc), attr]() { Uthread(attr, std::move(fn)).detach(); });

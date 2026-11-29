@@ -27,7 +27,7 @@ namespace async_simple {
 namespace uthread {
 
 struct Attribute {
-  Executor* ex;
+  Executor::KeepAlive<> ex;
   size_t stack_size = 0;
 };
 

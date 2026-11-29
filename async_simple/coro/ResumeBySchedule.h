@@ -43,9 +43,9 @@ class FutureResumeByScheduleAwaiter {
     static_assert(std::is_base_of_v<LazyPromiseBase, PromiseType>,
                   "FutureResumeByScheduleAwaiter is only allowed to be "
                   "called by Lazy");
-    Executor* ex = continuation.promise()._executor;
-    _future.setContinuation([continuation, ex](Try<T>&& t) mutable {
-      if (ex != nullptr) {
+    auto ex = continuation.promise()._executor.copy();
+    _future.setContinuation([continuation, ex = std::move(ex)](Try<T>&& t) mutable {
+      if (ex) {
         ex->schedule(continuation);
       } else {
         continuation.resume();
@@ -53,7 +53,13 @@ class FutureResumeByScheduleAwaiter {
     });
   }
 
-  auto await_resume() { return std::move(_future.value()); }
+  auto await_resume() {
+    if constexpr (std::is_void_v<T>) {
+      _future.value();
+    } else {
+      return std::move(_future.value());
+    }
+  }
 
  private:
   Future<T> _future;

@@ -137,48 +137,52 @@ struct CollectAnyAwaiter {
   bool await_ready() const noexcept { return _input.empty() || signalHelper{Terminate}.hasCanceled(_slot); }
 
   bool await_suspend(std::coroutine_handle<> continuation) {
-    auto promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
+    auto& promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
 
-    auto executor = promise_type._executor;
+    auto executor = promise_type._executor.copy();
 
     // Make local copies to shared_ptr to avoid deleting objects too early
     // if coroutine resume before this function.
     auto input = std::move(_input);
     auto event = std::make_shared<detail::CountEvent>(input.size() + 1);
     auto signal = Signal::create();
-    if (_slot) _slot->chainedSignal(signal.get());
-    if (!signalHelper{Terminate}.tryEmplace(_slot,
-                                            [c = continuation, e = event, size = input.size()](SignalType type, Signal*) mutable {
-                                              auto count = e->downCount();
-                                              if (count == size + 1) {
-                                                c.resume();
-                                              }
-                                            })) {  // has canceled
+    if (_slot) {
+      _slot->chainedSignal(signal.get());
+    }
+    if (!signalHelper{Terminate}.tryEmplace(
+            _slot, [c = continuation, e = event, size = input.size(), lifetime = executor.copy()](SignalType type, Signal*) mutable {
+              (void)lifetime;
+              auto count = e->downCount();
+              if (count == size + 1) {
+                c.resume();
+              }
+            })) {  // has canceled
       return false;
     }
 
     for (size_t i = 0; i < input.size(); ++i) {
       if (!input[i]._coro.promise()._executor) {
-        input[i]._coro.promise()._executor = executor;
+        input[i]._coro.promise()._executor = executor.copy();
       }
       std::unique_ptr<LazyLocalBase> local;
       local = std::make_unique<LazyLocalBase>(signal.get());
       input[i]._coro.promise()._lazy_local = local.get();
-      input[i].start(
-          [this, i, size = input.size(), c = continuation, e = event, local = std::move(local)](Try<ValueType>&& result) mutable {
-            assert(e != nullptr);
-            auto count = e->downCount();
-            // n+1: n coro + 1 cancel handler
-            if (count == size + 1) {
-              _result = std::make_unique<ResultType>();
-              _result->_idx = i;
-              _result->_value = std::move(result);
-              if (auto ptr = local->getSlot(); ptr) {
-                ptr->signal()->emits(_SignalType);
-              }
-              c.resume();
-            }
-          });
+      input[i].start([this, i, size = input.size(), c = continuation, e = event, local = std::move(local),
+                      lifetime = executor.copy()](Try<ValueType>&& result) mutable {
+        (void)lifetime;
+        assert(e != nullptr);
+        auto count = e->downCount();
+        // n+1: n coro + 1 cancel handler
+        if (count == size + 1) {
+          _result = std::make_unique<ResultType>();
+          _result->_idx = i;
+          _result->_value = std::move(result);
+          if (auto ptr = local->getSlot(); ptr) {
+            ptr->signal()->emits(_SignalType);
+          }
+          c.resume();
+        }
+      });
     }  // end for
     return true;
   }
@@ -216,8 +220,8 @@ struct CollectAnyVariadicAwaiter {
 
   template <size_t... index>
   bool await_suspend_impl(std::index_sequence<index...>, std::coroutine_handle<> continuation) {
-    auto promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
-    auto executor = promise_type._executor;
+    auto& promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
+    auto executor = promise_type._executor.copy();
 
     // Make local copies to avoid deleting objects too early
     // if coroutine resume before this function.
@@ -225,26 +229,31 @@ struct CollectAnyVariadicAwaiter {
 
     auto event = std::make_shared<detail::CountEvent>(std::tuple_size<InputType>() + 1);
     auto signal = Signal::create();
-    if (_slot) _slot->chainedSignal(signal.get());
-    if (!signalHelper{Terminate}.tryEmplace(_slot, [c = continuation, e = event](SignalType type, Signal*) mutable {
-          auto count = e->downCount();
-          if (count == std::tuple_size<InputType>() + 1) {
-            c.resume();
-          }
-        })) {  // has canceled
+    if (_slot) {
+      _slot->chainedSignal(signal.get());
+    }
+    if (!signalHelper{Terminate}.tryEmplace(
+            _slot, [c = continuation, e = event, lifetime = executor.copy()](SignalType type, Signal*) mutable {
+              (void)lifetime;
+              auto count = e->downCount();
+              if (count == std::tuple_size<InputType>() + 1) {
+                c.resume();
+              }
+            })) {  // has canceled
       return false;
     }
     (
         [&]() {
           auto& element = std::get<index>(*input);
           if (!element._coro.promise()._executor) {
-            element._coro.promise()._executor = executor;
+            element._coro.promise()._executor = executor.copy();
           }
           std::unique_ptr<LazyLocalBase> local;
           local = std::make_unique<LazyLocalBase>(signal.get());
           element._coro.promise()._lazy_local = local.get();
-          element.start([this, c = continuation, e = event,
-                         local = std::move(local)](std::variant_alternative_t<index, ResultType>&& res) mutable {
+          element.start([this, c = continuation, e = event, local = std::move(local),
+                         lifetime = executor.copy()](std::variant_alternative_t<index, ResultType>&& res) mutable {
+            (void)lifetime;
             auto count = e->downCount();
             // n+1: n coro + 1 cancel handler
             if (count == std::tuple_size<InputType>() + 1) {
@@ -320,24 +329,27 @@ struct CollectAllAwaiter {
 
   inline bool await_ready() const noexcept { return _input.empty(); }
   inline void await_suspend(std::coroutine_handle<> continuation) {
-    auto promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
+    auto& promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
     _signal = Signal::create();
-    if (_slot) _slot->chainedSignal(_signal.get());
+    if (_slot) {
+      _slot->chainedSignal(_signal.get());
+    }
 
-    auto executor = promise_type._executor;
+    auto executor = promise_type._executor.copy();
 
     _event.setAwaitingCoro(continuation);
     auto size = _input.size();
     for (size_t i = 0; i < size; ++i) {
       auto& exec = _input[i]._coro.promise()._executor;
-      if (exec == nullptr) {
-        exec = executor;
+      if (!exec) {
+        exec = executor.copy();
       }
       std::unique_ptr<LazyLocalBase> local;
       local = std::make_unique<LazyLocalBase>(_signal.get());
       _input[i]._coro.promise()._lazy_local = local.get();
-      auto&& func = [this, i, local = std::move(local)]() mutable {
-        _input[i].start([this, i, local = std::move(local)](Try<ValueType>&& result) {
+      auto&& func = [this, i, local = std::move(local), lifetime = executor.copy()]() mutable {
+        _input[i].start([this, i, local = std::move(local), lifetime = std::move(lifetime)](Try<ValueType>&& result) {
+          (void)lifetime;
           _output[i] = std::move(result);
           std::size_t oldCount;
           auto size = _input.size();
@@ -353,7 +365,7 @@ struct CollectAllAwaiter {
         });
       };
       if (Para == true && _input.size() > 1) {
-        if (exec != nullptr) AS_LIKELY {
+        if (exec) AS_LIKELY {
             exec->schedule_move_only(std::move(func));
             continue;
           }
@@ -420,7 +432,8 @@ inline auto collectAllWindowedImpl(Slot* slot, SignalType SignalType, size_t max
   size_t start = 0;
   while (start < input_size) {
     size_t end = (std::min)(input_size,
-                            start + maxConcurrency);  // Avoid to conflict with Windows macros.
+                            start + maxConcurrency);  // Avoid to conflict with
+                                                      // Windows macros.
     std::vector<LazyType> tmp_group(std::make_move_iterator(input.begin() + start), std::make_move_iterator(input.begin() + end));
     start = end;
     for (auto& t : co_await AT(slot, SignalType, std::move(tmp_group), out_alloc)) {
@@ -454,26 +467,29 @@ struct CollectAllVariadicAwaiter {
   template <size_t... index>
   void await_suspend_impl(std::index_sequence<index...>, std::coroutine_handle<> continuation) {
     _signal = Signal::create();
-    if (_slot) _slot->chainedSignal(_signal.get());
+    if (_slot) {
+      _slot->chainedSignal(_signal.get());
+    }
 
-    auto promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
+    auto& promise_type = std::coroutine_handle<LazyPromiseBase>::from_address(continuation.address()).promise();
 
-    auto executor = promise_type._executor;
+    auto executor = promise_type._executor.copy();
 
     _event.setAwaitingCoro(continuation);
 
     // fold expression
     (
-        [executor, this](auto& lazy, auto& result) {
+        [executor = executor.copy(), this](auto& lazy, auto& result) {
           auto& exec = lazy._coro.promise()._executor;
-          if (exec == nullptr) {
-            exec = executor;
+          if (!exec) {
+            exec = executor.copy();
           }
           std::unique_ptr<LazyLocalBase> local;
           local = std::make_unique<LazyLocalBase>(_signal.get());
           lazy._coro.promise()._lazy_local = local.get();
-          auto func = [&, local = std::move(local)]() mutable {
-            lazy.start([&, local = std::move(local), this](auto&& res) {
+          auto func = [&, local = std::move(local), lifetime = executor.copy()]() mutable {
+            lazy.start([&, local = std::move(local), this, lifetime = std::move(lifetime)](auto&& res) {
+              (void)lifetime;
               result = std::move(res);
               std::size_t oldCount;
               auto signal = _signal;
@@ -489,11 +505,12 @@ struct CollectAllVariadicAwaiter {
           };
 
           if constexpr (Para == true && sizeof...(Ts) > 1) {
-            if (exec != nullptr) AS_LIKELY {
+            if (exec) AS_LIKELY {
                 exec->schedule_move_only(std::move(func));
               }
-            else
+            else {
               AS_UNLIKELY { func(); }
+            }
           } else {
             func();
           }

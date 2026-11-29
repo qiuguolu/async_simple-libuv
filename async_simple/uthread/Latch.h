@@ -62,7 +62,7 @@ class Latch {
       _promise.setValue(true);
     }
   }
-  void await(Executor* ex) {
+  void await(Executor::KeepAlive<> ex) {
     if (_skip) {
       return;
     }

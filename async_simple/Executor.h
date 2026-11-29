@@ -17,14 +17,20 @@
 #define ASYNC_SIMPLE_EXECUTOR_H
 
 #ifndef ASYNC_SIMPLE_USE_MODULES
+#include <cassert>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
 #include <ratio>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 
 #include "async_simple/MoveWrapper.h"
 #include "async_simple/Signal.h"
@@ -34,6 +40,137 @@
 #endif  // ASYNC_SIMPLE_USE_MODULES
 
 namespace async_simple {
+
+// KeepAlive code below is copied from folly/Executor.h, with only namespace,
+// scheduler/type dependencies and nullable-token safety adaptations. Folly's
+// optional object tracing hooks and unrelated Executor facilities are omitted.
+class Executor;
+
+namespace detail {
+class ExecutorKeepAliveBase {
+ public:
+  //  A dummy keep-alive is a keep-alive to an executor which does not support
+  //  the keep-alive mechanism.
+  static constexpr uintptr_t kDummyFlag = uintptr_t(1) << 0;
+
+  //  An alias keep-alive is a keep-alive to an executor to which there is
+  //  known to be another keep-alive whose lifetime surrounds the lifetime of
+  //  the alias.
+  static constexpr uintptr_t kAliasFlag = uintptr_t(1) << 1;
+
+  static constexpr uintptr_t kFlagMask = kDummyFlag | kAliasFlag;
+  static constexpr uintptr_t kExecutorMask = ~kFlagMask;
+};
+
+}  // namespace detail
+
+/**
+ * `ExecutorKeepAlive` is a safe pointer to an `Executor`.
+ *
+ * For any `Executor` that supports keep-alive functionality, its destructor
+ * will block until all the `ExecutorKeepAlive` objects associated with that
+ * executor are destroyed.  For executors that don't support the keep-alive
+ * functionality, `ExecutorKeepAlive` doesn't provide such protection.
+ *
+ * `ExecutorKeepAlive` should *always* be used instead of `Executor*`.
+ * `ExecutorKeepAlive` can be implicitly constructed from `Executor*`.
+ *
+ * The `getKeepAliveToken()` helper can be used to construct a keep-alive in
+ * templated code if you need to preserve the original executor type.
+ */
+template <typename ExecutorT = Executor>
+class ExecutorKeepAlive : private detail::ExecutorKeepAliveBase {
+ public:
+  using KeepAliveFunc = util::move_only_function<void(ExecutorKeepAlive&&)>;
+
+  ExecutorKeepAlive() = default;
+  ExecutorKeepAlive(std::nullptr_t) noexcept {}  // async_simple nullable API
+
+  ~ExecutorKeepAlive() {
+    static_assert(std::is_standard_layout<ExecutorKeepAlive>::value, "standard-layout");
+    static_assert(sizeof(ExecutorKeepAlive) == sizeof(void*), "pointer size");
+    static_assert(alignof(ExecutorKeepAlive) == alignof(void*), "pointer align");
+
+    reset();
+  }
+
+  ExecutorKeepAlive(ExecutorKeepAlive&& other) noexcept : storage_(std::exchange(other.storage_, 0)) {}
+
+  ExecutorKeepAlive(const ExecutorKeepAlive& other) noexcept;
+
+  template <typename OtherExecutor, typename = typename std::enable_if<std::is_convertible<OtherExecutor*, ExecutorT*>::value>::type>
+  /* implicit */ ExecutorKeepAlive(ExecutorKeepAlive<OtherExecutor>&& other) noexcept
+      : ExecutorKeepAlive(other.get(), other.storage_ & kFlagMask) {
+    other.storage_ = 0;
+  }
+
+  template <typename OtherExecutor, typename = typename std::enable_if<std::is_convertible<OtherExecutor*, ExecutorT*>::value>::type>
+  /* implicit */ ExecutorKeepAlive(const ExecutorKeepAlive<OtherExecutor>& other) noexcept;
+
+  /* implicit */ ExecutorKeepAlive(ExecutorT* executor);
+
+  ExecutorKeepAlive& operator=(ExecutorKeepAlive&& other) noexcept {
+    if (this == &other) {  // retain self-move safety
+      return *this;
+    }
+    reset();
+    storage_ = std::exchange(other.storage_, 0);
+    return *this;
+  }
+
+  ExecutorKeepAlive& operator=(ExecutorKeepAlive const& other) { return operator=(ExecutorKeepAlive(other)); }
+
+  template <typename OtherExecutor, typename = typename std::enable_if<std::is_convertible<OtherExecutor*, ExecutorT*>::value>::type>
+  ExecutorKeepAlive& operator=(ExecutorKeepAlive<OtherExecutor>&& other) noexcept {
+    return *this = ExecutorKeepAlive(std::move(other));
+  }
+
+  template <typename OtherExecutor, typename = typename std::enable_if<std::is_convertible<OtherExecutor*, ExecutorT*>::value>::type>
+  ExecutorKeepAlive& operator=(const ExecutorKeepAlive<OtherExecutor>& other) {
+    return *this = ExecutorKeepAlive(other);
+  }
+
+  void reset() noexcept;
+
+  explicit operator bool() const { return storage_; }
+
+  ExecutorT* get() const { return reinterpret_cast<ExecutorT*>(storage_ & kExecutorMask); }
+
+  ExecutorT& operator*() const { return *get(); }
+
+  ExecutorT* operator->() const { return get(); }
+
+  ExecutorKeepAlive copy() const;
+
+  ExecutorKeepAlive get_alias() const { return get() ? ExecutorKeepAlive(storage_ | kAliasFlag) : ExecutorKeepAlive{}; }
+
+  template <class KAF>
+  bool add(KAF&& f) && {
+    static_assert(std::is_invocable<KAF, ExecutorKeepAlive&&>::value, "Parameter to add must be void(ExecutorKeepAlive&&)>");
+    auto ex = get();
+    // async_simple's existing MoveWrapper bridge adapts the move-only
+    // callable to its std::function scheduler; the token/callback handoff
+    // is unchanged.
+    return ex->schedule_move_only([ka = std::move(*this), f_2 = std::forward<KAF>(f)]() mutable { f_2(std::move(ka)); });
+  }
+
+ private:
+  friend class Executor;
+  template <typename OtherExecutor>
+  friend class ExecutorKeepAlive;
+
+  ExecutorKeepAlive(ExecutorT* executor, uintptr_t flags) noexcept : storage_(reinterpret_cast<uintptr_t>(executor) | flags) {
+    assert(executor || flags == 0);  // allow cross-type moves of empty tokens
+    assert(!(reinterpret_cast<uintptr_t>(executor) & ~kExecutorMask));
+    assert(!(flags & kExecutorMask));
+  }
+
+  explicit ExecutorKeepAlive(uintptr_t storage) noexcept : storage_(storage) {}
+
+  //  Combined storage for the executor pointer and for all flags.
+  uintptr_t storage_{reinterpret_cast<uintptr_t>(nullptr)};
+};
+
 // Stat information for an executor.
 // It contains the number of pending task
 // for the executor now.
@@ -72,6 +209,45 @@ class IOExecutor;
 
 class Executor {
  public:
+  // Compatibility shim.  Cannot be forward-declared, unlike
+  // `ExecutorKeepAlive`.
+  template <typename ExecutorT = Executor>
+  using KeepAlive = ExecutorKeepAlive<ExecutorT>;
+
+  template <typename ExecutorT>
+  static KeepAlive<ExecutorT> getKeepAliveToken(ExecutorT* executor) {
+    static_assert(std::is_base_of<Executor, ExecutorT>::value,
+                  "getKeepAliveToken only works for async_simple::Executor "
+                  "implementations.");
+    if (!executor) {
+      return {};
+    }
+    Executor* executorPtr = executor;
+    if (executorPtr->keepAliveAcquire()) {
+      return makeKeepAlive<ExecutorT>(executor);
+    }
+    return makeKeepAliveDummy<ExecutorT>(executor);
+  }
+
+  template <typename ExecutorT>
+  static KeepAlive<ExecutorT> getKeepAliveToken(ExecutorT& executor) {
+    static_assert(std::is_base_of<Executor, ExecutorT>::value,
+                  "getKeepAliveToken only works for async_simple::Executor "
+                  "implementations.");
+    return getKeepAliveToken(&executor);
+  }
+
+  // Additional const/token overloads preserve existing async_simple call
+  // sites.
+  template <typename ExecutorT>
+  static KeepAlive<ExecutorT> getKeepAliveToken(KeepAlive<ExecutorT>& ka) {
+    return ka.copy();
+  }
+  template <typename ExecutorT>
+  static KeepAlive<ExecutorT> getKeepAliveToken(const KeepAlive<ExecutorT>& ka) {
+    return ka.copy();
+  }
+
   // Context is an identification for the context where an executor
   // should run. See checkin/checkout for details.
   using Context = void*;
@@ -155,41 +331,148 @@ class Executor {
   virtual IOExecutor* getIOExecutor() { throw std::logic_error("Not implemented"); }
 
  protected:
+  template <typename>
+  friend class ExecutorKeepAlive;
+
+  /**
+   * Returns true if the KeepAlive is constructed from an executor that does
+   * not support the keep alive ref-counting functionality
+   */
+  template <typename ExecutorT>
+  static bool isKeepAliveDummy(const KeepAlive<ExecutorT>& keepAlive) {
+    return keepAlive.storage_ & KeepAlive<ExecutorT>::kDummyFlag;
+  }
+
+  static bool keepAliveAcquire(Executor* executor) { return executor->keepAliveAcquire(); }
+  static void keepAliveRelease(Executor* executor) { return executor->keepAliveRelease(); }
+
+  // Acquire a keep alive token. Should return false if keep-alive mechanism
+  // is not supported.
+  virtual bool keepAliveAcquire() noexcept { return false; }
+  // Release a keep alive token previously acquired by keepAliveAcquire().
+  // Will never be called if keepAliveAcquire() returns false.
+  virtual void keepAliveRelease() noexcept { std::terminate(); }
+
+  //  This is the sole origin of a reference-counting (non-dummy, non-alias)
+  //  keep-alive: every such keep-alive is either made here or moved from one
+  //  that was. Optional Folly tracing hooks are not part of this port.
+  template <typename ExecutorT>
+  static KeepAlive<ExecutorT> makeKeepAlive(ExecutorT* executor) {
+    static_assert(std::is_base_of<Executor, ExecutorT>::value,
+                  "makeKeepAlive only works for async_simple::Executor "
+                  "implementations.");
+    KeepAlive<ExecutorT> keepAlive{executor, uintptr_t(0)};
+    return keepAlive;
+  }
+
   virtual void schedule(Func func, Duration dur) {
     return schedule(func, dur, static_cast<uint64_t>(Executor::Priority::DEFAULT), nullptr);
   }
   virtual void schedule(Func func, Duration dur, uint64_t schedule_info, Slot* slot = nullptr) {
-    std::thread([this, func = std::move(func), dur, slot]() {
+    // The timer thread and its eventual queued callback each carry the
+    // executor reference, including the interval when no task is queued.
+    auto executor = getKeepAliveToken(this);
+    std::thread([executor = std::move(executor), func = std::move(func), dur, slot]() mutable {
       auto promise = std::make_unique<std::promise<void>>();
       auto future = promise->get_future();
       bool hasnt_canceled =
           signalHelper{Terminate}.tryEmplace(slot, [p = std::move(promise)](SignalType, Signal*) { p->set_value(); });
-      if (hasnt_canceled) future.wait_for(dur);
-      schedule(std::move(func));
+      if (hasnt_canceled) {
+        future.wait_for(dur);
+      }
+      std::move(executor).add([func = std::move(func)](KeepAlive<>&&) mutable { func(); });
     }).detach();
   }
 
  private:
+  template <typename ExecutorT>
+  static KeepAlive<ExecutorT> makeKeepAliveDummy(ExecutorT* executor) {
+    static_assert(std::is_base_of<Executor, ExecutorT>::value,
+                  "makeKeepAliveDummy only works for "
+                  "async_simple::Executor implementations.");
+    return KeepAlive<ExecutorT>{executor, KeepAlive<ExecutorT>::kDummyFlag};
+  }
   std::string _name;
 };
+
+template <typename ExecutorT>
+ExecutorKeepAlive<ExecutorT>::ExecutorKeepAlive(const ExecutorKeepAlive<ExecutorT>& other) noexcept
+    : ExecutorKeepAlive(Executor::getKeepAliveToken(other.get())) {}
+
+template <typename ExecutorT>
+template <typename OtherExecutor, typename>
+ExecutorKeepAlive<ExecutorT>::ExecutorKeepAlive(const ExecutorKeepAlive<OtherExecutor>& other) noexcept
+    : ExecutorKeepAlive(Executor::getKeepAliveToken(other.get())) {}
+
+template <typename ExecutorT>
+ExecutorKeepAlive<ExecutorT>::ExecutorKeepAlive(ExecutorT* executor) {
+  *this = Executor::getKeepAliveToken(executor);
+}
+
+template <typename ExecutorT>
+void ExecutorKeepAlive<ExecutorT>::reset() noexcept {
+  if (Executor* executor = get()) {
+    auto const flags = std::exchange(storage_, 0) & kFlagMask;
+    if (!(flags & (kDummyFlag | kAliasFlag))) {
+      executor->keepAliveRelease();
+    }
+  }
+}
+
+template <typename ExecutorT>
+ExecutorKeepAlive<ExecutorT> ExecutorKeepAlive<ExecutorT>::copy() const {
+  return Executor::isKeepAliveDummy(*this)  //
+             ? Executor::makeKeepAliveDummy(get())
+             : Executor::getKeepAliveToken(get());
+}
+
+/// Returns a keep-alive token which guarantees that Executor will keep
+/// processing tasks until the token is released (if supported by Executor).
+/// A nullptr input produces an empty token. Dummy tokens do not own lifetime.
+template <typename ExecutorT>
+Executor::KeepAlive<ExecutorT> getKeepAliveToken(ExecutorT* executor) {
+  static_assert(std::is_base_of<Executor, ExecutorT>::value,
+                "getKeepAliveToken only works for async_simple::Executor "
+                "implementations.");
+  return Executor::getKeepAliveToken(executor);
+}
+
+template <typename ExecutorT>
+Executor::KeepAlive<ExecutorT> getKeepAliveToken(ExecutorT& executor) {
+  static_assert(std::is_base_of<Executor, ExecutorT>::value,
+                "getKeepAliveToken only works for async_simple::Executor "
+                "implementations.");
+  return getKeepAliveToken(&executor);
+}
+
+template <typename ExecutorT>
+Executor::KeepAlive<ExecutorT> getKeepAliveToken(Executor::KeepAlive<ExecutorT>& ka) {
+  return ka.copy();
+}
+
+template <typename ExecutorT>
+Executor::KeepAlive<ExecutorT> getKeepAliveToken(const Executor::KeepAlive<ExecutorT>& ka) {
+  return ka.copy();
+}
 
 // Awaiter to implement Executor::after.
 class Executor::TimeAwaiter {
  public:
-  TimeAwaiter(Executor* ex, Executor::Duration dur, uint64_t schedule_info, Slot* slot)
-      : _ex(ex), _dur(dur), _schedule_info(schedule_info), _slot(slot) {}
+  TimeAwaiter(KeepAlive<> ex, Executor::Duration dur, uint64_t schedule_info, Slot* slot)
+      : _ex(std::move(ex)), _dur(dur), _schedule_info(schedule_info), _slot(slot) {}
 
  public:
   bool await_ready() const noexcept { return signalHelper{Terminate}.hasCanceled(_slot); }
 
   template <typename PromiseType>
   void await_suspend(coro::CoroHandle<PromiseType> continuation) {
-    _ex->schedule(std::move(continuation), _dur, _schedule_info, _slot);
+    auto executor = _ex;
+    _ex->schedule([executor = std::move(executor), continuation]() mutable { continuation.resume(); }, _dur, _schedule_info, _slot);
   }
   void await_resume() { signalHelper{Terminate}.checkHasCanceled(_slot, "async_simple's timer is canceled!"); }
 
  private:
-  Executor* _ex;
+  KeepAlive<> _ex;
   Executor::Duration _dur;
   uint64_t _schedule_info;
   Slot* _slot;
@@ -198,13 +481,13 @@ class Executor::TimeAwaiter {
 // Awaitable to implement Executor::after.
 class Executor::TimeAwaitable {
  public:
-  TimeAwaitable(Executor* ex, Executor::Duration dur, uint64_t schedule_info, Slot* slot)
-      : _ex(ex), _dur(dur), _schedule_info(schedule_info), _slot(slot) {}
+  TimeAwaitable(KeepAlive<> ex, Executor::Duration dur, uint64_t schedule_info, Slot* slot)
+      : _ex(std::move(ex)), _dur(dur), _schedule_info(schedule_info), _slot(slot) {}
 
   auto coAwait(Executor*) { return Executor::TimeAwaiter(_ex, _dur, _schedule_info, _slot); }
 
  private:
-  Executor* _ex;
+  KeepAlive<> _ex;
   Executor::Duration _dur;
   uint64_t _schedule_info;
   Slot* _slot;

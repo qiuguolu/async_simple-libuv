@@ -55,7 +55,7 @@ namespace uthread {
 
 // TODO: Add Range version.
 template <Launch Policy, std::input_iterator Iterator>
-auto collectAll(Iterator first, Iterator last, Executor* ex) {
+auto collectAll(Iterator first, Iterator last, Executor::KeepAlive<> ex) {
   assert(std::distance(first, last) >= 0);
   static_assert(Policy != Launch::Prompt, "collectAll not support Prompt launch policy");
 

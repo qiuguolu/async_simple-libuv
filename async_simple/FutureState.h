@@ -57,7 +57,7 @@ constexpr State operator&(State lhs, State rhs) { return State((uint8_t)lhs & (u
 template <typename T>
 class FutureState {
  private:
-  using Continuation = util::move_only_function<void(Try<T>&& value)>;
+  using Continuation = util::move_only_function<void(Executor::KeepAlive<>&&, Try<T>&& value)>;
 
  private:
   // A helper to help FutureState to count the references to guarantee
@@ -97,10 +97,10 @@ class FutureState {
 
  public:
   FutureState()
-      : _state(detail::State::START),
+      : _executor(nullptr),
+        _state(detail::State::START),
         _attached(0),
         _continuationRef(0),
-        _executor(nullptr),
         _context(Executor::NULLCTX),
         _promiseRef(0),
         _forceSched(false) {}
@@ -154,9 +154,16 @@ class FutureState {
   Try<T>& getTry() noexcept { return _try_value; }
   const Try<T>& getTry() const noexcept { return _try_value; }
 
-  void setExecutor(Executor* ex) { _executor = ex; }
+  void setExecutor(Executor::KeepAlive<> ex) {
+    // Context identifiers belong to the old executor, not to the Future.
+    if (_executor.get() != ex.get()) {
+      _context = Executor::NULLCTX;
+    }
+    _executor = std::move(ex);
+  }
 
-  Executor* getExecutor() { return _executor; }
+  Executor* getExecutor() const { return _executor.get(); }
+  Executor::KeepAlive<> getExecutorKeepAlive() const { return _executor.copy(); }
 
   void checkout() {
     if (_executor) {
@@ -205,8 +212,15 @@ class FutureState {
 
   template <typename F>
   void setContinuation(F&& func) {
+    setContinuationWithExecutor([func = std::forward<F>(func)](Executor::KeepAlive<>&&, Try<T>&& v) mutable { func(std::move(v)); });
+  }
+
+  template <typename F>
+  void setContinuationWithExecutor(F&& func) {
     logicAssert(!hasContinuation(), "FutureState already has a continuation");
-    new (&_continuation) Continuation([func = std::move(func)](Try<T>&& v) mutable { func(std::forward<Try<T>>(v)); });
+    new (&_continuation) Continuation([func = std::forward<F>(func)](Executor::KeepAlive<>&& executor, Try<T>&& v) mutable {
+      func(std::move(executor), std::move(v));
+    });
 
     auto state = _state.load(std::memory_order_acquire);
     switch (state) {
@@ -235,42 +249,67 @@ class FutureState {
   }
 
  private:
-  void scheduleContinuation(bool triggerByContinuation) {
+  bool invokeContinuation(Executor::KeepAlive<> executor, std::exception_ptr schedulingError = {}) {
+    // A scheduler may publish work and then throw. Only the winning path
+    // may touch the result: a load followed by rewriting _try_value races
+    // a queued callback that starts between those two operations.
+    if (_continuationStarted.exchange(true, std::memory_order_acq_rel)) {
+      return false;
+    }
+    if (schedulingError) {
+      _try_value = Try<T>(std::move(schedulingError));
+    }
+    _continuation(std::move(executor), std::move(_try_value));
+    return true;
+  }
+
+  void scheduleContinuation(bool /*triggerByContinuation*/) {
     logicAssert(_state.load(std::memory_order_relaxed) == detail::State::DONE, "FutureState is not DONE");
-    if (!_forceSched && (!_executor || triggerByContinuation || currentThreadInExecutor())) {
+    // Own an independent reference before invoking anything: the callback
+    // may rebind the original Core, destroy its Future, or complete a chain
+    // that releases every other reference to this executor.
+    // Once the callback is dispatched its execution owns the binding.
+    // A fulfilled Promise may retain this Core for much longer; it must
+    // not pin an executor after its consumer's work has finished.
+    auto executor = std::exchange(_executor, Executor::KeepAlive<>{});
+    ContinuationReference guard(this);
+    if (!_forceSched && (!executor || executor->currentThreadInExecutor())) {
       // execute inplace for better performance
-      ContinuationReference guard(this);
-      _continuation(std::move(_try_value));
+      invokeContinuation(executor.copy());
     } else {
-      ContinuationReference guard(this);
-      ContinuationReference guardForException(this);
       try {
+        auto work = [executor = executor.copy(), fsRef = ContinuationReference(this)]() mutable {
+          // Destroy the Core/callback guard before releasing the
+          // executing token, including if user code throws.
+          auto runningExecutor = std::move(executor);
+          auto ref = std::move(fsRef);
+          ref.getFutureState()->invokeContinuation(runningExecutor.copy());
+        };
         bool ret;
         if (Executor::NULLCTX == _context) {
-          ret = _executor->schedule([fsRef = std::move(guard)]() mutable {
-            auto ref = std::move(fsRef);
-            auto fs = ref.getFutureState();
-            fs->_continuation(std::move(fs->_try_value));
-          });
+          ret = executor->schedule(std::move(work));
         } else {
           ScheduleOptions opts;
           opts.prompt = !_forceSched;
           // schedule continuation in the same context before
           // checkout()
-          ret = _executor->checkin(
-              [fsRef = std::move(guard)]() mutable {
-                auto ref = std::move(fsRef);
-                auto fs = ref.getFutureState();
-                fs->_continuation(std::move(fs->_try_value));
-              },
-              _context, opts);
+          ret = executor->checkin(std::move(work), _context, opts);
         }
         if (!ret) {
-          throw std::runtime_error("schedule continuation in executor failed");
+          // Rejected/dropped work must not run either user callback
+          // on the caller. The final callback reference clears its
+          // captures, breaking the downstream Promise normally.
+          return;
         }
-      } catch (std::exception& e) {
-        // reschedule failed, execute inplace
-        _continuation(std::move(_try_value));
+      } catch (...) {
+        // An inline executor may have run user code before throwing.
+        // Never invoke the continuation twice in that situation.
+        // Preserve an exception thrown after inline execution. If a
+        // concurrently queued callback already won, it likewise owns
+        // the result and the scheduling error belongs to the caller.
+        if (!invokeContinuation(executor.copy(), std::current_exception())) {
+          throw;
+        }
       }
     }
   }
@@ -285,17 +324,22 @@ class FutureState {
   }
 
  private:
+  // Declared first so result and callback storage die while the binding is
+  // still protected; a stored result may itself own executor-bound objects.
+  Executor::KeepAlive<> _executor;
   std::atomic<detail::State> _state;
-  std::atomic<uint8_t> _attached;
-  std::atomic<uint8_t> _continuationRef;
+  // Unlike Folly's move-only Promise, async_simple permits arbitrarily many
+  // Promise copies. Its shared-Core reference counts must not wrap at 255.
+  std::atomic<std::size_t> _attached;
+  std::atomic<std::size_t> _continuationRef;
   Try<T> _try_value;
   union {
     Continuation _continuation;
   };
-  Executor* _executor;
   Executor::Context _context;
   std::atomic<std::size_t> _promiseRef;
   bool _forceSched;
+  std::atomic<bool> _continuationStarted{false};
 };
 }  // namespace async_simple
 
